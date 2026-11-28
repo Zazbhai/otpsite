@@ -18,6 +18,24 @@ function announce(order) {
   });
 }
 
+async function hasUniqueActiveProviderOrder(order, server) {
+  const providerId = providerOrderId(order);
+  // Legacy rows without a stable server_id are handled by webhook matching;
+  // keep their existing polling behavior until they can be migrated safely.
+  if (!providerId || !order.server_id || typeof Order.find !== "function") return true;
+  const serverId = String(server?._id || server?.id || order.server_id || "");
+  const serverScope = serverId && order.server_id
+    ? { server_id: serverId }
+    : { server_name: String(order.server_name || server?.name || ""), server_id: { $in: [null, ""] } };
+  const rows = await Order.find({ $and: [
+    serverScope,
+    { status: "active" },
+    { $or: [{ provider_order_id: providerId }, { external_order_id: providerId }] },
+  ] }).limit(2);
+  if (rows.length !== 1) return false;
+  return String(rows[0]._id || rows[0].id) === String(order._id || order.id);
+}
+
 async function syncOrder(orderIdOrDoc) {
   const id = String(orderIdOrDoc?._id || orderIdOrDoc?.id || orderIdOrDoc);
   if (runningSyncs >= SYNC_CONCURRENCY || !acquireLock(id)) return null;
@@ -71,6 +89,14 @@ async function syncOrder(orderIdOrDoc) {
     }
     if (!server) server = await Server.findOne({ name: order.server_name });
     const webhookOnly = isProviderWebhookEnabled(server);
+    // A provider activation ID is the only correlation key returned by the
+    // polling API. If legacy data contains duplicate active rows for that ID,
+    // refuse to poll rather than attaching the OTP to an arbitrary order.
+    if (!webhookOnly && !(await hasUniqueActiveProviderOrder(order, server))) {
+      nextRunAt = order.expires_at ? new Date(order.expires_at) : new Date(now.getTime() + interval);
+      console.warn("[Order sync] Ambiguous provider activation; polling paused", { order: String(order.order_id), provider: providerOrderId(order) });
+      return order;
+    }
     if (webhookOnly && !expired) {
       nextRunAt = order.expires_at ? new Date(order.expires_at) : new Date("9999-12-31T23:59:59.000Z");
       return order;

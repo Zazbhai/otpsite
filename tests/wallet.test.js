@@ -299,7 +299,7 @@ for (const dbType of ["mysql", "mongodb"]) {
     assert.equal(f.tables.transactions[0].amount, -7.8766);
   });
 
-  test(`${dbType}: recycled provider IDs can be reused after a no-OTP order is terminal`, async () => {
+  test(`${dbType}: recycled provider IDs are rejected after a terminal order to prevent webhook cross-assignment`, async () => {
     const f = walletFixture(dbType);
     const data = { user_id: "u1", cost: 2, server_name: "s1", external_order_id: "recycled-id",
       provider_order_id: "recycled-id", phone: "919000000000", status: "active", otp: "", all_otps: [] };
@@ -308,12 +308,13 @@ for (const dbType of ["mysql", "mongodb"]) {
     const activeReference = f.tables.transactions.find(tx => tx.order_id === "old").reference;
     Object.assign(f.tables.orders.find(order => order.order_id === "old"), { status: "cancelled", refund_issued: true });
     await f.wallet.reservePurchase({ userId: "u1", orderId: "new", amount: 2, description: "test" });
-    const newOrder = await f.wallet.finalizePurchase({ ...data, order_id: "new" });
+    await assert.rejects(f.wallet.finalizePurchase({ ...data, order_id: "new" }), /DUPLICATE_EXTERNAL_ORDER/);
+    await f.wallet.reversePurchase("new");
     assert.equal(oldOrder.status, "active");
-    assert.equal(newOrder.order_id, "new");
-    assert.equal(f.tables.orders.length, 2);
-    assert.notEqual(f.tables.transactions.find(tx => tx.order_id === "old").reference, activeReference);
-    assert.equal(f.tables.transactions.find(tx => tx.order_id === "new").reference, activeReference);
+    assert.equal(f.tables.orders.length, 1);
+    assert.equal(f.tables.transactions.find(tx => tx.order_id === "old").reference, activeReference);
+    assert.equal(f.tables.transactions.find(tx => tx.order_id === "new").status, "failed");
+    assert.equal(f.tables.users[0].balance, 8);
   });
 
   test(`${dbType}: duplicate provider ID is rejected while the earlier order is still live`, async () => {

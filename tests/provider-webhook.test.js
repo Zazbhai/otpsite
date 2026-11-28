@@ -349,6 +349,21 @@ test("foreign, ambiguous, mismatched and refunded orders are never updated", asy
   assert.equal(second.otp, "");
 });
 
+test("a late callback for a cancelled activation is not assigned to a newer active order with the same provider ID", async t => {
+  const f = await fixture(t);
+  const externalId = "late-cancelled-activation";
+  const cancelled = f.add({ external_order_id: externalId, provider_order_id: externalId, status: "cancelled" });
+  const active = f.add({ external_order_id: externalId, provider_order_id: externalId, status: "active" });
+  const result = await f.send({ external_order_id: externalId, otp: "001234" });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.queued, true);
+  assert.equal(result.body.ambiguous, true);
+  assert.equal(cancelled.otp, "");
+  assert.equal(active.otp, "");
+  assert.equal(f.callbacks.length, 1);
+  assert.equal(f.callbacks[0].state, "pending");
+});
+
 test("callback matches a legacy order through its linked service after its server name changed", async t => {
   const f = await fixture(t);
   const order = f.add({ server_id: "", server_name: "Old provider name", service_id: "legacy-service" });
@@ -373,12 +388,25 @@ test("queued callback replay resolves a legacy order through its linked service"
   assert.equal(f.callbacks[0].state, "matched");
 });
 
-test("queued callback prefers the active activation when a provider reuses an ID", async t => {
+test("queued callback refuses a reused provider ID without an explicit rebuy chain", async t => {
   const f = await fixture(t);
   const externalId = "reused-activation";
   await f.queue.saveUnmatchedCallback(f.serverConfig, externalId, "001234", {});
   const retired = f.add({ external_order_id: externalId, provider_order_id: externalId, status: "cancelled" });
   const active = f.add({ external_order_id: externalId, provider_order_id: externalId, status: "active" });
+  assert.equal(await f.queue.retryPendingCallbacks(100), 0);
+  assert.equal(retired.otp, "");
+  assert.equal(active.otp, "");
+  assert.equal(f.callbacks[0].state, "pending");
+});
+
+test("queued callback matches a reused provider ID only through an explicit rebuy chain", async t => {
+  const f = await fixture(t);
+  const externalId = "reused-rebuy-activation";
+  await f.queue.saveUnmatchedCallback(f.serverConfig, externalId, "001234", {});
+  const retired = f.add({ external_order_id: externalId, provider_order_id: externalId, status: "cancelled" });
+  const active = f.add({ external_order_id: externalId, provider_order_id: externalId, status: "active", rebuy_of: retired.order_id });
+  retired.rebuy_order_id = active.order_id;
   assert.equal(await f.queue.retryPendingCallbacks(100), 1);
   assert.equal(retired.otp, "");
   assert.equal(active.otp, "001234");
