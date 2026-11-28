@@ -9,6 +9,7 @@ const Order       = require("../models/Order");
 const Service     = require("../models/Service");
 const Server      = require("../models/Server");
 const Transaction = require("../models/Transaction");
+const ProviderPollFailure = require("../models/ProviderPollFailure");
 const Setting     = require("../models/Setting");
 const Country     = require("../models/Country");
 const AdminBankAccount = require("../models/AdminBankAccount");
@@ -56,6 +57,105 @@ const upload = multer({ storage });
 
 router.use(adminRequired);
 router.get("/events", require("../utils/adminRealtime").streamAdminChanges);
+
+function pollingDateStart(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00.000+05:30`);
+  if (!Number.isFinite(date.getTime())) return null;
+  return new Date(date.getTime() + 330 * 60000).toISOString().slice(0, 10) === value ? date : null;
+}
+
+router.get("/polling-logs/servers", async (_req, res) => {
+  try {
+    let rows;
+    if (DB_TYPE === "mysql") {
+      rows = await Server.findAll({ attributes: ["id", "name"], order: [["name", "ASC"]], raw: true });
+    } else {
+      rows = await Server.find().select("name").sort({ name: 1 }).lean();
+    }
+    return res.json({ servers: rows.map(server => ({
+      id: String(server._id || server.id), name: String(server.name || "Unnamed server"),
+    })) });
+  } catch (error) {
+    console.error("[Admin polling logs] Server filter failed:", error.message);
+    return res.status(500).json({ error: "Could not load server filters" });
+  }
+});
+
+router.get("/polling-logs", async (req, res) => {
+  try {
+    const page = Number(req.query.page || 1);
+    const limit = Number(req.query.limit || 50);
+    if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      return res.status(400).json({ error: "Invalid pagination" });
+    }
+    const fromValue = req.query.from;
+    const toValue = req.query.to;
+    const from = fromValue ? pollingDateStart(fromValue) : null;
+    const to = toValue ? pollingDateStart(toValue) : null;
+    if ((fromValue && !from) || (toValue && !to)) return res.status(400).json({ error: "Dates must use YYYY-MM-DD" });
+    if (from && to && from > to) return res.status(400).json({ error: "From date must be on or before to date" });
+
+    const filter = {};
+    if (req.query.server_id) {
+      if (typeof req.query.server_id !== "string" || req.query.server_id.length > 255) {
+        return res.status(400).json({ error: "Invalid server filter" });
+      }
+      filter.server_id = req.query.server_id;
+    }
+    if (req.query.failure_type) {
+      const allowed = ["timeout", "rate_limited", "http_error", "network_error", "provider_error", "ambiguous_activation"];
+      if (!allowed.includes(req.query.failure_type)) return res.status(400).json({ error: "Invalid failure type" });
+      filter.failure_type = req.query.failure_type;
+    }
+    if (from || to) {
+      filter.createdAt = {};
+      if (from) filter.createdAt[DB_TYPE === "mysql" ? require("sequelize").Op.gte : "$gte"] = from;
+      if (to) filter.createdAt[DB_TYPE === "mysql" ? require("sequelize").Op.lt : "$lt"] = new Date(to.getTime() + 86400000);
+    }
+    if (req.query.q !== undefined) {
+      if (typeof req.query.q !== "string" || req.query.q.length > 255) return res.status(400).json({ error: "Invalid search" });
+      const value = req.query.q.trim();
+      if (value) {
+        if (DB_TYPE === "mysql") {
+          const { Op } = require("sequelize");
+          filter[Op.or] = [
+            { order_id: { [Op.like]: `%${value}%` } },
+            { provider_order_id: { [Op.like]: `%${value}%` } },
+          ];
+        } else {
+          const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          filter.$or = [
+            { order_id: { $regex: escaped, $options: "i" } },
+            { provider_order_id: { $regex: escaped, $options: "i" } },
+          ];
+        }
+      }
+    }
+
+    const offset = (page - 1) * limit;
+    let total, logs;
+    if (DB_TYPE === "mysql") {
+      const where = filter;
+      [total, logs] = await Promise.all([
+        ProviderPollFailure.count({ where }),
+        ProviderPollFailure.findAll({ where, attributes: ["id", "server_id", "server_name", "order_id", "provider_order_id", "failure_type", "message", "http_status", "attempts", "createdAt"],
+          order: [["createdAt", "DESC"], ["id", "DESC"]], limit, offset, raw: true }),
+      ]);
+      logs = logs.map(log => ({ ...log, _id: String(log.id) }));
+    } else {
+      [total, logs] = await Promise.all([
+        ProviderPollFailure.countDocuments(filter),
+        ProviderPollFailure.find(filter).select("server_id server_name order_id provider_order_id failure_type message http_status attempts createdAt")
+          .sort({ createdAt: -1, _id: -1 }).skip(offset).limit(limit).lean(),
+      ]);
+    }
+    return res.json({ logs, total, page, limit, pages: Math.ceil(total / limit) });
+  } catch (error) {
+    console.error("[Admin polling logs] Query failed:", error.message);
+    return res.status(500).json({ error: "Could not load polling logs" });
+  }
+});
 
 router.get("/services/names", async (req, res) => {
   try {

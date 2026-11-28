@@ -245,28 +245,30 @@ async function checkStatus(server, api_order_id) {
   });
   
   let response;
+  let attempts = 0;
   const deadline = Date.now() + STATUS_REQUEST_TIMEOUT_MS;
   for (let attempt = 0; attempt < 3; attempt++) {
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) break;
     backoffUntil = getProviderBackoff(server);
     if (backoffUntil) return { error: "Provider rate limited", rate_limited: true, retry_at: backoffUntil };
+    attempts = attempt + 1;
     response = await callProvider(url, server, "GET", undefined, { timeoutMs: remainingMs });
-    const body = response.data.text || JSON.stringify(response.data);
-    logToProviderFile(`checkStatus | ID=${api_order_id} | ATTEMPT=${attempt + 1} | HTTP=${response.status} | RESP=${body}`);
+    logToProviderFile(`checkStatus | ATTEMPT=${attempt + 1} | HTTP=${response.status}`);
     if (isRateLimitedResponse(response)) {
       const retryAt = markProviderBackoff(server);
-      return { error: "Provider rate limited", rate_limited: true, retry_at: retryAt };
+      return { error: "Provider rate limited", rate_limited: true, retry_at: retryAt, status: response.status, attempts };
     }
     if (response.ok) break;
     const retryable = response.timed_out || response.status >= 500 || response.status === 408 || response.status === 425;
-    if (!retryable) return { error: response.data.error || "Provider status request failed", status: response.status };
+    if (!retryable) return { error: response.data.error || "Provider status request failed", status: response.status, attempts };
     if (attempt < 2) {
       const retryDelay = Math.min(500 * (attempt + 1), Math.max(0, deadline - Date.now()));
       if (retryDelay > 0) await new Promise(resolve => setTimeout(resolve, retryDelay));
     }
   }
-  if (!response?.ok) return { error: response?.data?.error || "Provider status request failed", transient: true };
+  if (!response?.ok) return { error: response?.data?.error || "Provider status request failed", transient: true,
+    timed_out: Boolean(response?.timed_out), status: response?.status || null, attempts };
 
   const text = String(response.data.text || "").trim();
 

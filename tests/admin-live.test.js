@@ -204,6 +204,65 @@ test("OTP-success filter includes active OTP orders and excludes orders with no 
   assert.equal(matches({ status: "completed", otp: "", all_otps: [] }), false);
 });
 
+for (const dbType of ["mongodb", "mysql"]) {
+  test(`${dbType}: admin polling logs apply server, date, failure type, order search and pagination filters`, async () => {
+    const { Op } = require("sequelize");
+    const observed = {};
+    const logs = [{ _id: "log-1", id: 1, server_id: "server-1", server_name: "Provider One", order_id: "local-1",
+      provider_order_id: "external-1", failure_type: "timeout", message: "Provider polling timed out", http_status: 408,
+      attempts: 3, createdAt: new Date("2026-11-23T01:00:00Z") }];
+    const ProviderPollFailure = dbType === "mysql" ? {
+      count: async ({ where }) => { observed.filter = where; return 1; },
+      findAll: async options => { observed.options = options; return logs; },
+    } : {
+      countDocuments: async filter => { observed.filter = filter; return 1; },
+      find(filter) {
+        observed.filter = filter;
+        const query = {
+          select(fields) { observed.fields = fields; return query; },
+          sort(value) { observed.sort = value; return query; },
+          skip(value) { observed.skip = value; return query; },
+          limit(value) { observed.limit = value; return query; },
+          lean: async () => logs,
+        };
+        return query;
+      },
+    };
+    const { router } = adminRouter(dbType, {
+      ProviderPollFailure,
+      Server: dbType === "mysql"
+        ? { findAll: async options => { observed.serverOptions = options; return [{ id: "server-1", name: "Provider One" }]; } }
+        : { find: () => ({ select() { return this; }, sort() { return this; }, lean: async () => [{ _id: "server-1", name: "Provider One" }] }) },
+    });
+    const route = router.stack.find(layer => layer.route?.path === "/polling-logs").route;
+    let result, statusCode;
+    const res = { json(value) { result = value; }, status(code) { statusCode = code; return this; } };
+    await route.stack[0].handle({ query: {
+      page: "2", limit: "25", server_id: "server-1", from: "2026-11-23", to: "2026-11-23",
+      failure_type: "timeout", q: "external+1",
+    } }, res);
+    assert.equal(statusCode, undefined);
+    assert.equal(result.total, 1);
+    assert.equal(result.page, 2);
+    assert.equal(result.logs[0].order_id, "local-1");
+    if (dbType === "mysql") {
+      assert.equal(observed.options.limit, 25);
+      assert.equal(observed.options.offset, 25);
+      assert.equal(observed.filter.server_id, "server-1");
+      assert.equal(observed.filter.failure_type, "timeout");
+      assert.equal(new Date(observed.filter.createdAt[Op.gte]).toISOString(), "2026-11-22T18:30:00.000Z");
+      assert.ok(observed.filter[Op.or]);
+    } else {
+      assert.equal(observed.skip, 25);
+      assert.equal(observed.limit, 25);
+      assert.equal(observed.filter.server_id, "server-1");
+      assert.equal(observed.filter.failure_type, "timeout");
+      assert.equal(observed.filter.createdAt.$gte.toISOString(), "2026-11-22T18:30:00.000Z");
+      assert.ok(observed.filter.$or[1].provider_order_id.$regex.includes("\\+"));
+    }
+  });
+}
+
 for (const dbType of ["mysql", "mongodb"]) test(`${dbType}: admin can find orders by literal external ID with pagination and status filters`, async () => {
   const sift = require("sift").default;
   const records = [

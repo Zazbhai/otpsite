@@ -44,6 +44,7 @@ const connectDB = async () => {
       require("../models/Country");
       require("../models/Transaction");
       require("../models/ProviderWebhookCallback");
+      require("../models/ProviderPollFailure");
       require("../models/Setting");
       require("../models/PromoCode");
       require("../models/ReadymadeAccount");
@@ -68,6 +69,7 @@ const connectDB = async () => {
         type: require("sequelize").DataTypes.STRING, allowNull: false, defaultValue: "",
       });
       await require("../models/ProviderWebhookCallback").sync();
+      await require("../models/ProviderPollFailure").sync();
       await require("./apiQueryIndexes").ensureApiQueryIndexes({ DB_TYPE, sequelize });
       await require("./walletSchema").ensureWalletSchema(sequelize);
       await require("./walletSchema").ensureRebuySchema(sequelize);

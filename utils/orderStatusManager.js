@@ -94,7 +94,9 @@ async function syncOrder(orderIdOrDoc) {
     // refuse to poll rather than attaching the OTP to an arbitrary order.
     if (!webhookOnly && !(await hasUniqueActiveProviderOrder(order, server))) {
       nextRunAt = order.expires_at ? new Date(order.expires_at) : new Date(now.getTime() + interval);
-      console.warn("[Order sync] Ambiguous provider activation; polling paused", { order: String(order.order_id), provider: providerOrderId(order) });
+      Promise.resolve().then(() => require("./providerPollLogger").logProviderPollFailure(order, server, {
+        error: "Ambiguous provider activation; polling paused",
+      })).catch(() => {});
       return order;
     }
     if (webhookOnly && !expired) {
@@ -105,7 +107,15 @@ async function syncOrder(orderIdOrDoc) {
       response = { status: "expired" };
       nextRunAt = new Date(now.getTime() + interval);
     } else if (providerOrderId(order) && server?.api_check_status_url) {
-      response = await providerApi.checkStatus(server, providerOrderId(order));
+      try {
+        response = await providerApi.checkStatus(server, providerOrderId(order));
+      } catch (error) {
+        response = { error: error?.message || "Provider polling failed", transient: true };
+      }
+      if (response?.error) {
+        Promise.resolve().then(() => require("./providerPollLogger").logProviderPollFailure(order, server, response))
+          .catch(() => {});
+      }
       if (!response.error && response.otp?.trim()) {
         const saved = await recordOrderSms(order, response.otp, {
           complete: response.status === "completed" && !order.multi_otp_enabled, checkedAt: now,

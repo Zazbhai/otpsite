@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Polling Logs - Admin - {{SITE_NAME}}</title>
+  {{THEME_INIT}}
+  <link rel="icon" type="image/x-icon" href="{{SITE_FAVICON}}" />
+  <link rel="stylesheet" href="/css/main.css" />
+  <style>
+    .poll-filter-grid { display:grid; grid-template-columns:repeat(6,minmax(130px,1fr)); gap:12px; align-items:end; }
+    .poll-filter-grid label { display:grid; gap:6px; font-size:12px; color:var(--text-3); }
+    .poll-filter-grid input, .poll-filter-grid select { min-width:0; width:100%; }
+    .poll-table-wrap { overflow:auto; }
+    .poll-table { min-width:900px; }
+    .poll-message { max-width:380px; white-space:normal; overflow-wrap:anywhere; color:var(--text-2); }
+    .poll-id { font:12px ui-monospace,SFMono-Regular,Consolas,monospace; overflow-wrap:anywhere; }
+    @media (max-width:1000px) { .poll-filter-grid { grid-template-columns:repeat(3,minmax(130px,1fr)); } }
+    @media (max-width:600px) { .poll-filter-grid { grid-template-columns:repeat(2,minmax(120px,1fr)); } }
+  </style>
+</head>
+<body data-admin-route>
+  <nav class="navbar">
+    <div class="container">
+      <a href="/dashboard/buy" class="nav-logo">{{SITE_NAME}} <span style="font-size:11px;color:var(--warning);margin-left:4px">ADMIN</span></a>
+      <div class="nav-links" id="nav-links"><a href="/admin">Dashboard</a><a href="/admin/polling-logs" class="active">Polling Logs</a><button class="btn btn-danger btn-sm" onclick="logout()">Logout</button></div>
+      <button class="nav-burger" id="nav-burger" aria-label="Open navigation">Menu</button>
+    </div>
+  </nav>
+  <div class="layout">
+    <aside class="sidebar">
+      <a href="/admin" class="sidebar-item">Dashboard</a>
+      <a href="/admin/analytics" class="sidebar-item">Analytics</a>
+      <div class="sidebar-divider"></div>
+      <a href="/admin/users" class="sidebar-item">Users</a>
+      <a href="/admin/transactions" class="sidebar-item">Transactions</a>
+      <div class="sidebar-divider"></div>
+      <a href="/admin/orders" class="sidebar-item">Orders</a>
+      <a href="/admin/polling-logs" class="sidebar-item active">Polling Logs</a>
+      <a href="/admin/servers" class="sidebar-item">Servers</a>
+      <a href="/admin/services" class="sidebar-item">Services</a>
+      <a href="/admin/countries" class="sidebar-item">Countries</a>
+      <div class="sidebar-divider"></div>
+      <a href="/admin/payments" class="sidebar-item">Payments</a>
+      <a href="/admin/settings" class="sidebar-item">Settings</a>
+      <button onclick="logout()" class="sidebar-item" style="width:100%;background:none;border:0;text-align:left;color:var(--danger)">Logout</button>
+    </aside>
+    <main class="main-content">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px">
+        <h1 style="font-size:24px;margin:0">Provider Polling Failures <span id="poll-total" class="text-muted text-sm"></span></h1>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="loadPollingLogs()" title="Refresh logs">Refresh</button>
+      </div>
+      <section class="card" style="padding:16px;margin-bottom:16px">
+        <div class="poll-filter-grid">
+          <label>Server<select id="poll-server" class="form-select"><option value="">All servers</option></select></label>
+          <label>Failure type<select id="poll-type" class="form-select">
+            <option value="">All failures</option><option value="timeout">Timeout</option><option value="rate_limited">Rate limited</option>
+            <option value="http_error">HTTP error</option><option value="network_error">Network error</option>
+            <option value="provider_error">Provider error</option><option value="ambiguous_activation">Ambiguous activation</option>
+          </select></label>
+          <label>From<input id="poll-from" class="form-input" type="date" /></label>
+          <label>To<input id="poll-to" class="form-input" type="date" /></label>
+          <label style="grid-column:span 2">Order ID<input id="poll-q" class="form-input" type="search" maxlength="255" placeholder="Local or provider order ID" /></label>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:14px">
+          <button type="button" class="btn btn-primary btn-sm" onclick="applyPollingFilters()">Apply filters</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="clearPollingFilters()">Clear</button>
+        </div>
+      </section>
+      <div class="card" style="padding:0;overflow:hidden">
+        <div class="poll-table-wrap"><table class="poll-table">
+          <thead><tr><th>Time</th><th>Server</th><th>Order IDs</th><th>Failure</th><th>HTTP</th><th>Attempts</th><th>Details</th></tr></thead>
+          <tbody id="poll-logs-body"><tr><td colspan="7" style="text-align:center;padding:38px"><div class="spinner" style="margin:0 auto"></div></td></tr></tbody>
+        </table></div>
+      </div>
+      <div id="poll-pagination" class="mt-4"></div>
+    </main>
+  </div>
+  <script src="/js/main.js?v=1784210170371"></script>
+  <script>
+    const pollState = { page: 1, request: 0 };
+    const escapePollHtml = value => String(value ?? "").replace(/[&<>"']/g, character =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[character]);
+    function pollDate(value) {
+      const date = new Date(value);
+      return Number.isFinite(date.getTime()) ? date.toLocaleString() : "-";
+    }
+    async function initPollingLogs() {
+      if (!await requireAdmin()) return;
+      try {
+        const data = await API.get("/api/admin/polling-logs/servers");
+        const select = document.getElementById("poll-server");
+        select.innerHTML = '<option value="">All servers</option>' + (data.servers || []).map(server =>
+          `<option value="${escapePollHtml(server.id)}">${escapePollHtml(server.name)}</option>`).join("");
+      } catch (error) { toast(error.message, "error"); }
+      await loadPollingLogs();
+    }
+    window.loadPollingLogs = async function(page = pollState.page) {
+      pollState.page = page;
+      const request = ++pollState.request;
+      const params = new URLSearchParams({ page: String(page), limit: "50" });
+      for (const [key, id] of [["server_id", "poll-server"], ["failure_type", "poll-type"], ["from", "poll-from"], ["to", "poll-to"], ["q", "poll-q"]]) {
+        const value = document.getElementById(id).value.trim();
+        if (value) params.set(key, value);
+      }
+      const body = document.getElementById("poll-logs-body");
+      try {
+        const data = await API.get(`/api/admin/polling-logs?${params}`);
+        if (request !== pollState.request) return;
+        document.getElementById("poll-total").textContent = `(${Number(data.total || 0).toLocaleString()})`;
+        body.innerHTML = (data.logs || []).map(log => `<tr>
+          <td data-label="Time" class="text-sm">${escapePollHtml(pollDate(log.createdAt))}</td>
+          <td data-label="Server">${escapePollHtml(log.server_name || "Unknown server")}</td>
+          <td data-label="Order IDs"><div class="poll-id">${escapePollHtml(log.order_id || "-")}</div><div class="poll-id text-muted">${escapePollHtml(log.provider_order_id || "-")}</div></td>
+          <td data-label="Failure"><span class="badge">${escapePollHtml(log.failure_type)}</span></td>
+          <td data-label="HTTP">${log.http_status ? escapePollHtml(log.http_status) : "-"}</td>
+          <td data-label="Attempts">${escapePollHtml(log.attempts || 1)}</td>
+          <td data-label="Details" class="poll-message">${escapePollHtml(log.message || "Provider polling failed")}</td>
+        </tr>`).join("") || '<tr><td colspan="7" style="text-align:center;padding:38px;color:var(--text-3)">No polling failures match these filters</td></tr>';
+        renderPagination("poll-pagination", data.page, data.pages, "window.loadPollingLogs");
+      } catch (error) {
+        if (request === pollState.request) body.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:38px;color:var(--danger)">${escapePollHtml(error.message)}</td></tr>`;
+      }
+    };
+    window.applyPollingFilters = function() { loadPollingLogs(1); };
+    window.clearPollingFilters = function() {
+      for (const id of ["poll-server", "poll-type", "poll-from", "poll-to", "poll-q"]) document.getElementById(id).value = "";
+      loadPollingLogs(1);
+    };
+    initPollingLogs();
+  </script>
+</body>
+</html>

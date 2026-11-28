@@ -408,6 +408,7 @@ test("Mongoose executes the wallet rounding hook with timestamps enabled", async
 
 function watcherFixture(f, checkStatus, cancelOrder = async () => ({}), serverOptions = {}, extra = {}) {
   const server = { api_check_status_url: "provider", api_cancel_url: "cancel", ...serverOptions };
+  f.pollFailures = f.pollFailures || [];
   return moduleFrom("utils/orderStatusManager.js", {
     "../models/Order": f.models.Order,
     "../models/Server": {
@@ -421,6 +422,7 @@ function watcherFixture(f, checkStatus, cancelOrder = async () => ({}), serverOp
       return f.models.Order.findOneAndUpdate({ _id: order._id, status: "active" }, { $set: { otp, all_otps: [...(current.all_otps || []), otp], refund_issued: true, ...(complete ? { status: "completed" } : {}) } });
     } },
     "./providerApi": { checkStatus, cancelOrder },
+    "./providerPollLogger": { logProviderPollFailure: async (...args) => f.pollFailures.push(args) },
     "./orderLocks": { acquireLock: () => true, releaseLock() {} },
   }, extra);
 }
@@ -1436,6 +1438,10 @@ test("transient status timeouts schedule another poll without completing or refu
   assert.ok(f.tables.orders[0].next_check_at > new Date());
   assert.equal(f.tables.users[0].balance, 6);
   assert.equal(f.tables.transactions.filter(tx => tx.type === "refund").length, 0);
+  assert.equal(f.pollFailures.length, 1);
+  assert.equal(f.pollFailures[0][0].order_id, "poll-timeout");
+  assert.equal(f.pollFailures[0][1].api_check_status_url, "provider");
+  assert.equal(f.pollFailures[0][2].error, "Provider status request failed");
 });
 
 test("provider OTP webhook authenticates, saves once, emits through the normal SMS path, and pauses polling", async () => {

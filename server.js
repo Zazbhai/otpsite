@@ -586,6 +586,7 @@ app.get("/admin", adminRequired, (_, res) => renderPage(res, "admin/index.html")
 app.get("/admin/users", adminRequired, (_, res) => renderPage(res, "admin/users.html"));
 app.get("/admin/users/:id", adminRequired, (_, res) => renderPage(res, "admin/user-detail.html"));
 app.get("/admin/orders", adminRequired, (_, res) => renderPage(res, "admin/orders.html"));
+app.get("/admin/polling-logs", adminRequired, (_, res) => renderPage(res, "admin/polling-logs.html"));
 app.get("/admin/orders/:id", adminRequired, (_, res) => renderPage(res, "admin/order-detail.html"));
 app.get("/admin/services", adminRequired, (_, res) => renderPage(res, "admin/services.html"));
 app.get("/admin/countries", adminRequired, (_, res) => renderPage(res, "admin/countries.html"));
