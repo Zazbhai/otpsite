@@ -93,7 +93,11 @@ router.post("/:server", async (req, res) => {
     // Providers commonly send their activation ID as order_id or orderId.
     if (!order && externalId) {
       const activeMatch = await findWebhookOrder(server, externalId, { status: "active" });
-      if (activeMatch.ambiguous) return reject(409, "AMBIGUOUS_ORDER", "Ambiguous provider activation ID; send the local_order_id");
+      if (activeMatch.ambiguous) {
+        const queued = await saveUnmatchedCallback(server, externalId, message, body);
+        return res.json({ received: true, queued: true, ambiguous: true, order_id: externalId,
+          callback_id: queued.callback_id || undefined });
+      }
       order = activeMatch.order || null;
       if (!order) {
         // Acknowledge retries of an already stored SMS without reviving a
