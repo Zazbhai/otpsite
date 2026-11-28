@@ -6,6 +6,7 @@ const Order = require("../models/Order");
 const { recordOrderSms } = require("../utils/orderSms");
 const { isProviderWebhookEnabled } = require("../public/js/provider-mode");
 const { saveUnmatchedCallback } = require("../utils/providerWebhookQueue");
+const { findWebhookOrder } = require("../utils/providerWebhookMatch");
 
 const router = express.Router();
 
@@ -75,25 +76,25 @@ router.post("/:server", async (req, res) => {
     if (!message || (!localId && !providerId)) return reject(400, "INVALID_PAYLOAD", "Order ID and OTP are required");
 
     const serverId = String(server._id || server.id || req.params.server);
-    // Match this exact provider first. Only fall back to server_name for legacy
-    // orders without a saved server ID; names can be reused or changed.
     const serverScope = serverId ? { $or: [
       { server_id: serverId },
       { server_name: String(server.name || ""), server_id: { $in: [null, ""] } },
     ] } : { server_name: String(server.name || "") };
-    let order = localId ? await Order.findOne({ ...serverScope, order_id: localId }) : null;
+    const externalId = providerId || (!explicitLocalId ? localId : "");
+    let order = null;
+    if (localId) {
+      const localMatch = await findWebhookOrder(server, externalId, { localId });
+      if (localMatch.ambiguous) return reject(409, "AMBIGUOUS_ORDER", "Ambiguous provider activation ID; send the local_order_id");
+      order = localMatch.order || null;
+    }
     if (order && providerId && ![order.external_order_id, order.provider_order_id, order.order_id].map(String).includes(providerId)) {
       return reject(409, "ORDER_ID_MISMATCH", "Local and provider order IDs refer to different orders");
     }
     // Providers commonly send their activation ID as order_id or orderId.
-    const externalId = providerId || (!explicitLocalId ? localId : "");
     if (!order && externalId) {
-      const matches = await Order.find({ $and: [serverScope, { status: "active" }, { $or: [
-        { external_order_id: externalId }, { provider_order_id: externalId }, { order_id: externalId },
-      ] }] })
-        .sort({ createdAt: -1, _id: -1 }).limit(2);
-      if (matches.length > 1) return reject(409, "AMBIGUOUS_ORDER", "Ambiguous provider activation ID; send the local_order_id");
-      order = matches[0] || null;
+      const activeMatch = await findWebhookOrder(server, externalId, { status: "active" });
+      if (activeMatch.ambiguous) return reject(409, "AMBIGUOUS_ORDER", "Ambiguous provider activation ID; send the local_order_id");
+      order = activeMatch.order || null;
       if (!order) {
         // Acknowledge retries of an already stored SMS without reviving a
         // completed/refunded order or crediting/debiting the wallet again.

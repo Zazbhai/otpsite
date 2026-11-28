@@ -1404,6 +1404,9 @@ test("provider OTP webhook authenticates, saves once, emits through the normal S
       if (options.complete) original.status = "completed";
       return original;
     } },
+    "../utils/providerWebhookMatch": { findWebhookOrder: async (_server, _externalId, { localId } = {}) => ({
+      order: localId === original.order_id ? original : null, ambiguous: false,
+    }) },
   }, { crypto: require("node:crypto") });
   const handler = router.stack[0].route.stack.at(-1).handle;
   const response = () => ({ statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } });

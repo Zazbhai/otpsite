@@ -22,7 +22,7 @@ function load(file, dependencies, extra = {}) {
 async function fixture(t, dbType = "mongodb") {
   const serverConfig = { _id: "server-a", name: "Provider A", is_active: true, otp_webhook_enabled: true,
     otp_webhook_secret: "webhook-secret", api_key: "provider-api-key" };
-  const orders = [], notifications = [], callbacks = [];
+  const orders = [], notifications = [], callbacks = [], services = new Map();
   const matches = (row, filter) => Object.entries(filter).every(([key, value]) => {
     if (key === "$or") return value.some(branch => matches(row, branch));
     if (key === "$and") return value.every(branch => matches(row, branch));
@@ -67,6 +67,11 @@ async function fixture(t, dbType = "mongodb") {
     },
     find(filter) { return { sort: () => ({ limit: async n => callbacks.filter(row => matches(row, filter)).slice(0, n) }), limit: async n => callbacks.filter(row => matches(row, filter)).slice(0, n) }; },
   };
+  const Server = { findById: async id => String(id) === String(serverConfig._id) ? serverConfig : null, findOne: async () => null };
+  const orderMatcher = load("utils/providerWebhookMatch.js", {
+    "../models/Order": Order,
+    "../models/Service": { findById: async id => services.get(String(id)) || null },
+  });
   const sms = load("utils/orderSms.js", {
     "../models/Order": Order, "../models/User": {}, "../models/Country": {},
     "../models/UserWebhook": { findOne: async () => null },
@@ -74,12 +79,14 @@ async function fixture(t, dbType = "mongodb") {
     "./customerWebhook": {}, "./realtimeEmitter": { emitToUser: (...args) => notifications.push(args) },
   });
   const queue = load("utils/providerWebhookQueue.js", {
-    "../models/ProviderWebhookCallback": Callback, "../models/Order": Order, "./orderSms": sms,
+    "../models/ProviderWebhookCallback": Callback, "../models/Order": Order, "../models/Server": Server,
+    "./orderSms": sms, "./providerWebhookMatch": orderMatcher,
   });
   const router = load("routes/providerWebhook.js", {
-    "../models/Server": { findById: async id => id === "server-a" ? serverConfig : null, findOne: async () => null },
+    "../models/Server": Server,
     "../models/Order": Order, "../utils/orderSms": sms,
     "../utils/providerWebhookQueue": queue,
+    "../utils/providerWebhookMatch": orderMatcher,
   });
   const app = express(), logs = [];
   app.use(load("utils/webhookLogging.js", {}, { console: { info: (...args) => logs.push(args) } }).logProviderWebhook);
@@ -117,7 +124,7 @@ async function fixture(t, dbType = "mongodb") {
     orders.push(row);
     return row;
   };
-  return { send, add, serverConfig, orders, callbacks, notifications, base, Order, queue, logs, maintenance: value => { maintenance = value; } };
+  return { send, add, serverConfig, orders, callbacks, notifications, base, Order, queue, services, logs, maintenance: value => { maintenance = value; } };
 }
 
 for (const dbType of ["mysql", "mongodb"]) {
@@ -304,6 +311,9 @@ test("foreign, ambiguous, mismatched and refunded orders are never updated", asy
   const foreign = f.add({ server_id: "other-server", server_name: "Provider A" });
   assert.equal((await f.send({ orderId: foreign.external_order_id, otp: "001234" })).status, 200);
   assert.equal(f.callbacks.length, 1);
+  assert.equal(await f.queue.retryPendingCallbacks(100), 0);
+  assert.equal(f.callbacks[0].state, "pending");
+  assert.equal(foreign.otp, "");
   const first = f.add(), second = f.add({ external_order_id: first.external_order_id });
   assert.equal((await f.send({ orderId: first.external_order_id, otp: "001234" })).status, 409);
   assert.equal((await f.send({ local_order_id: first.order_id, external_order_id: "different", otp: "001234" })).body.code, "ORDER_ID_MISMATCH");
@@ -312,6 +322,42 @@ test("foreign, ambiguous, mismatched and refunded orders are never updated", asy
   assert.equal((await f.send({ local_order_id: refunded.order_id, otp: "001234" })).body.code, "ORDER_NOT_ACTIVE");
   assert.equal(f.notifications.length, 0);
   assert.equal(second.otp, "");
+});
+
+test("callback matches a legacy order through its linked service after its server name changed", async t => {
+  const f = await fixture(t);
+  const order = f.add({ server_id: "", server_name: "Old provider name", service_id: "legacy-service" });
+  f.services.set("legacy-service", { server_id: "server-a" });
+  const result = await f.send({ external_order_id: order.external_order_id, otp: "001234" });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.queued, undefined);
+  assert.equal(order.otp, "001234");
+  assert.equal(order.status, "completed");
+});
+
+test("queued callback replay resolves a legacy order through its linked service", async t => {
+  const f = await fixture(t);
+  const externalId = "queued-legacy-provider-id";
+  await f.queue.saveUnmatchedCallback(f.serverConfig, externalId, "001234", {});
+  const original = f.add({ external_order_id: externalId, provider_order_id: externalId,
+    server_id: "", server_name: "Old provider name", service_id: "legacy-service" });
+  f.services.set("legacy-service", { server_id: "server-a" });
+  assert.equal(await f.queue.retryPendingCallbacks(100), 1);
+  assert.equal(original.otp, "001234");
+  assert.equal(original.status, "completed");
+  assert.equal(f.callbacks[0].state, "matched");
+});
+
+test("queued callback prefers the active activation when a provider reuses an ID", async t => {
+  const f = await fixture(t);
+  const externalId = "reused-activation";
+  await f.queue.saveUnmatchedCallback(f.serverConfig, externalId, "001234", {});
+  const retired = f.add({ external_order_id: externalId, provider_order_id: externalId, status: "cancelled" });
+  const active = f.add({ external_order_id: externalId, provider_order_id: externalId, status: "active" });
+  assert.equal(await f.queue.retryPendingCallbacks(100), 1);
+  assert.equal(retired.otp, "");
+  assert.equal(active.otp, "001234");
+  assert.equal(f.callbacks[0].matched_order_id, active.order_id);
 });
 
 for (const dbType of ["mongodb", "mysql"]) test(`${dbType}: parallel distinct callbacks cannot overwrite the first OTP on a single-OTP order`, async t => {
