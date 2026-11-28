@@ -622,6 +622,38 @@ test("order pages load their reference renderer even with cached main.js missing
   }
 });
 
+test("order cards preserve local numbers starting with 91 when displaying and copying", () => {
+  const html = source("views/order-detail.html");
+  let copied;
+  const browser = {
+    isCheckerSupported: () => false, getServiceIcon: () => "", fmtMoney: () => "",
+    orderReferencesHtml: () => "", renderInitialModernTimers: () => "",
+    copyText: value => { copied = value; },
+  };
+  browser.window = browser;
+  const context = vm.createContext(browser);
+  vm.runInContext(html.match(/window\.getModernUIHTML = function[\s\S]*?\n    };/)[0], context);
+  vm.runInContext(html.match(/window\.copyPhone = function[^\n]+/)[0], context);
+  const cases = [
+    ["9142683082", "9142683082", "9142683082"],
+    [9142683082, "9142683082", "9142683082"],
+    ["9876543210", "9876543210", "9876543210"],
+    ["919142683082", "+919142683082", "9142683082"],
+    ["+919142683082", "+919142683082", "9142683082"],
+    ["+441234567890", "+441234567890", "+441234567890"],
+    ["", "Pending...", ""],
+  ];
+  for (const [phone, display, expectedCopy] of cases) {
+    for (const index of [null, 1]) {
+      const card = browser.getModernUIHTML({ order_id: "ORD-TEST", phone, status: "active", all_otps: [], createdAt: new Date() }, index);
+      assert.ok(card.includes(`<div class="modern-phone-number">${display}</div>`), String(phone));
+      const copyAction = card.match(/onclick="([^"]+)" title="Copy Number"/)[1];
+      vm.runInContext(copyAction, context);
+      assert.equal(copied, expectedCopy, String(phone));
+    }
+  }
+});
+
 test("displaying and copying provider IDs escapes attribute and HTML characters", () => {
   const context = vm.createContext({});
   vm.runInContext(source("public/js/order-references.js"), context);
