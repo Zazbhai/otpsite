@@ -44,6 +44,7 @@ async function fixture(t, dbType = "mongodb") {
       if (!row) return null;
       Object.assign(row, update.$set);
       if (update.$addToSet) row.all_otps.push(update.$addToSet.all_otps);
+      if (update.$push?.otp_events) row.otp_events.push(update.$push.otp_events);
       return wrap(row);
     },
   };
@@ -126,6 +127,7 @@ async function fixture(t, dbType = "mongodb") {
   const add = (fields = {}) => {
     const row = { _id: `db-${orders.length}`, order_id: `local-${orders.length}`, external_order_id: `external-${orders.length}`,
       server_id: "server-a", server_name: "Provider A", user_id: "owner", status: "active", otp: "", all_otps: [],
+      otp_events: [],
       multi_otp_enabled: false, cost: 4, ...fields };
     orders.push(row);
     return row;
@@ -144,6 +146,9 @@ for (const dbType of ["mysql", "mongodb"]) {
       assert.equal(order.status, "completed");
       assert.equal(order.refund_issued, true);
       assert.deepEqual(Array.from(order.all_otps), ["001234"]);
+      assert.equal(order.otp_events.length, 1);
+      assert.equal(order.otp_events[0].message, "001234");
+      assert.ok(Number.isFinite(new Date(order.otp_events[0].received_at).getTime()));
       const retry = await f.send(payload);
       assert.equal(retry.status, 200);
       assert.equal(retry.body.duplicate, true);

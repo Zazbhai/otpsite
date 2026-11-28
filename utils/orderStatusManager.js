@@ -14,7 +14,7 @@ let runningSyncs = 0;
 
 function announce(order) {
   emitToUser(String(order.user_id), "order", {
-    orderId: order.order_id, status: order.status, otp: order.otp, all_otps: order.all_otps,
+    orderId: order.order_id, status: order.status, otp: order.otp, all_otps: order.all_otps, otp_events: order.otp_events,
   });
 }
 

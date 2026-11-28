@@ -71,6 +71,7 @@ const connectDB = async () => {
       await require("./apiQueryIndexes").ensureApiQueryIndexes({ DB_TYPE, sequelize });
       await require("./walletSchema").ensureWalletSchema(sequelize);
       await require("./walletSchema").ensureRebuySchema(sequelize);
+      await require("./walletSchema").ensureOtpEventSchema(sequelize);
 
       log("✅ MySQL Models synchronized");
     } catch (err) {

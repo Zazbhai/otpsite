@@ -1215,6 +1215,13 @@
       width: 100%;
     }
 
+    .modern-otp-received-at {
+      color: var(--text-3);
+      font-size: 11px;
+      line-height: 1.4;
+      padding-left: 32px;
+    }
+
     .modern-otp-display {
       font-size: 16px;
       font-weight: 800;
@@ -1778,6 +1785,7 @@
 
       let smsHtml = '';
       const allMessages = [...new Set(((o.all_otps && o.all_otps.length) ? o.all_otps : [o.otp]).filter(x => !!x))];
+      const otpEvents = Array.isArray(o.otp_events) ? o.otp_events : [];
       const oid = o.order_id || o.id;
       if (allMessages.length > 0) {
         const reversed = [...allMessages].reverse();
@@ -1785,7 +1793,13 @@
           const extracted = extractOTP(m);
           const hasFullText = m.length > extracted.length + 5;
           const isLatest = i === 0;
-          const originalIndex = allMessages.indexOf(m) + 1;
+          const originalIndex = allMessages.indexOf(m);
+          const otpEvent = otpEvents.find(event => event?.message === m);
+          const receivedDate = otpEvent?.received_at ? new Date(otpEvent.received_at) : null;
+          const receivedAtHtml = receivedDate && Number.isFinite(receivedDate.getTime())
+            ? `<time class="modern-otp-received-at" datetime="${receivedDate.toISOString()}">Received ${receivedDate.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>`
+            : '';
+          const displayIndex = originalIndex + 1;
 
           let cardHtml = '';
           if (i === 1) {
@@ -1795,7 +1809,7 @@
           cardHtml += `
             <div class="modern-sms-item ${isLatest ? 'latest' : ''}">
               <div class="modern-sms-top">
-                <span class="modern-sms-num">#${originalIndex}</span>
+                <span class="modern-sms-num">#${displayIndex}</span>
                 <span class="modern-otp-display" style="flex:1">${extracted}</span>
                 ${isLatest ? `<span class="modern-latest-badge">Latest</span>` : ''}
                 <div style="display:flex; gap: 4px;">
@@ -1807,6 +1821,7 @@
                    </button>
                 </div>
               </div>
+              ${receivedAtHtml}
               ${hasFullText ? `<div class="modern-full-sms">${m}</div>` : ''}
             </div>
           `;
@@ -2477,7 +2492,7 @@
               const prevOtpCount = orderData?.all_otps?.length || (orderData?.otp ? 1 : 0);
               const newOtpCount = fresh.all_otps?.length || (fresh.otp ? 1 : 0);
               if (fresh.status !== orderData?.status || newOtpCount > prevOtpCount) {
-                window.handleRealtimeOrderUpdate({ orderId: fresh.order_id, status: fresh.status, otp: fresh.otp, all_otps: fresh.all_otps });
+                window.handleRealtimeOrderUpdate({ orderId: fresh.order_id, status: fresh.status, otp: fresh.otp, all_otps: fresh.all_otps, otp_events: fresh.otp_events });
               }
               if (fresh.status !== 'active') { clearInterval(window.__orderPollTimer); window.__orderPollTimer = null; }
             } catch (_) { }

@@ -321,6 +321,10 @@
         
         const statusText = o.status === 'expired' ? 'Cancelled' : (o.status.charAt(0).toUpperCase() + o.status.slice(1));
         const phoneFormatted = o.phone ? o.phone.replace(/(\d{2})\d{4}(\d{4})/, '$1****$2') : 'Waiting for number...';
+        const latestOtpEvent = Array.isArray(o.otp_events) ? [...o.otp_events].reverse().find(event => event?.message === o.otp) : null;
+        const latestOtpDate = latestOtpEvent?.received_at ? new Date(latestOtpEvent.received_at) : null;
+        const latestOtpTime = latestOtpDate && Number.isFinite(latestOtpDate.getTime())
+          ? latestOtpDate.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '';
         
         return `
         <div class="p-4 flex flex-col gap-3 hover:bg-surface-container-lowest transition-colors cursor-pointer group" onclick="SPA.navigate('/dashboard/orders/${o.order_id}')">
@@ -349,6 +353,7 @@
               <div class="font-mono text-xs font-extrabold text-primary bg-primary/15 border border-primary/30 px-2.5 py-1 rounded-lg flex items-center gap-1 w-fit shadow-sm">
                 <span>💬 OTP: ${o.otp}</span>
               </div>
+              ${latestOtpTime ? `<span class="text-[10px] text-on-surface-variant">Received ${latestOtpTime}</span>` : ''}
             ` : (o.status === 'active' || o.status === 'pending') ? `
               <span class="text-[11px] font-medium text-primary flex items-center gap-1.5 bg-primary/10 border border-primary/20 px-2.5 py-1 rounded-lg">
                 <span class="w-1.5 h-1.5 rounded-full bg-primary animate-ping"></span> Listening...

@@ -649,7 +649,7 @@ router.get("/orders", async (req, res) => {
     }
     const total  = await Order.countDocuments(filter);
     const orders = await Order.find(filter)
-      .select("order_id external_order_id provider_order_id service_id service_name cost status phone createdAt all_otps otp country server_name service_image service_color expires_at min_cancel_at rebuy_order_id rebuy_cancelled refund_issued")
+      .select("order_id external_order_id provider_order_id service_id service_name cost status phone createdAt all_otps otp otp_events country server_name service_image service_color expires_at min_cancel_at rebuy_order_id rebuy_cancelled refund_issued")
       .sort({ createdAt: -1, _id: -1 })
       .skip((page - 1) * limit)
       .limit(parseInt(limit))

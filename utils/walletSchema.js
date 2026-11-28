@@ -53,4 +53,11 @@ async function ensureRebuySchema(sequelize) {
   if (!indexes.length) await sequelize.query("CREATE INDEX `idx_orders_status_next_check` ON `Orders` (`status`, `next_check_at`)");
   await sequelize.query("UPDATE `Orders` SET `next_check_at` = DATE_ADD(COALESCE(`last_check_at`, `createdAt`), INTERVAL GREATEST(COALESCE(`check_interval`, 3), 3) SECOND) WHERE `status` = 'active' AND `next_check_at` IS NULL");
 }
-module.exports = { ensureWalletSchema, ensureReferenceSchema, ensureRebuySchema };
+async function ensureOtpEventSchema(sequelize) {
+  const { QueryTypes } = require("sequelize");
+  const columns = await sequelize.query(
+    "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Orders' AND COLUMN_NAME = 'otp_events'",
+    { type: QueryTypes.SELECT });
+  if (!columns.length) await sequelize.query("ALTER TABLE `Orders` ADD COLUMN `otp_events` LONGTEXT NULL");
+}
+module.exports = { ensureWalletSchema, ensureReferenceSchema, ensureRebuySchema, ensureOtpEventSchema };

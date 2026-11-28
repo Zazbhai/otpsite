@@ -1124,6 +1124,20 @@ test("rebuy schema migration adds server endpoint and order claim/link columns o
   assert.ok(queries.includes("CREATE INDEX `idx_orders_status_next_check` ON `Orders` (`status`, `next_check_at`)"));
 });
 
+test("OTP timing migration adds its event column only when missing", async () => {
+  const { ensureOtpEventSchema } = require("../utils/walletSchema");
+  const queries = [];
+  await ensureOtpEventSchema({ query: async (sql, options) => {
+    queries.push(sql);
+    if (sql.includes("INFORMATION_SCHEMA")) return [];
+    return [];
+  } });
+  assert.deepEqual(queries, [
+    "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Orders' AND COLUMN_NAME = 'otp_events'",
+    "ALTER TABLE `Orders` ADD COLUMN `otp_events` LONGTEXT NULL",
+  ]);
+});
+
 test("cancel-for-rebuy originals cannot be reactivated by website or API next-SMS requests", async () => {
   const f = walletFixture();
   f.tables.users[0].api_key = "test-key";
@@ -1274,6 +1288,7 @@ test("order list exposes completed cancellation and rebuy buttons with six-row s
   assert.equal(calls.sort._id, -1);
   assert.ok(calls.serverFields.includes("api_cancel_url"));
   assert.ok(calls.fields.includes("rebuy_cancelled"));
+  assert.ok(calls.fields.includes("otp_events"));
   assert.equal(res.body.pages, 2);
   assert.equal(rows[0].can_rebuy, false);
   assert.equal(rows[0].can_rebuy_after_cancel, true);

@@ -49,6 +49,7 @@ async function recordOrderSms(order, rawMessage, { complete = false, checkedAt }
   if (typeof rawMessage !== "string") return null;
   const message = rawMessage.trim();
   if (!message) return null;
+  const receivedAt = new Date();
   // Some providers reuse activation IDs and keep returning the previous SMS
   // briefly after rebuy. That SMS must not complete the new paid order.
   if (Array.isArray(order.rebuy_ignored_otps) && order.rebuy_ignored_otps.includes(message)) return null;
@@ -70,7 +71,9 @@ async function recordOrderSms(order, rawMessage, { complete = false, checkedAt }
       // For single-OTP activations the first committed OTP wins. Parallel
       // callbacks with different payloads must not overwrite a valid code.
       if (!current.multi_otp_enabled && (current.otp || history.length)) return null;
-      current.set({ ...fields, all_otps: [...history, message] });
+      const events = Array.isArray(current.otp_events) ? current.otp_events : [];
+      current.set({ ...fields, all_otps: [...history, message],
+        otp_events: [...events, { message, received_at: receivedAt }] });
       return current.save({ transaction });
     });
   } else {
@@ -78,13 +81,13 @@ async function recordOrderSms(order, rawMessage, { complete = false, checkedAt }
     if (!order.multi_otp_enabled) filter.otp = { $in: ["", null] };
     saved = await Order.findOneAndUpdate(
       filter,
-      { $set: fields, $addToSet: { all_otps: message } },
+      { $set: fields, $addToSet: { all_otps: message }, $push: { otp_events: { message, received_at: receivedAt } } },
       { new: true }
     );
   }
   if (!saved) return null;
   emitToUser(String(saved.user_id), "order", {
-    orderId: saved.order_id, status: saved.status, otp: saved.otp, all_otps: saved.all_otps,
+    orderId: saved.order_id, status: saved.status, otp: saved.otp, all_otps: saved.all_otps, otp_events: saved.otp_events,
   });
   // Admin analytics/revenue are database-backed; notify the live stream only
   // after the OTP and status transaction has committed.

@@ -68,7 +68,7 @@ test("new SMS messages notify the order owner once and only after they are saved
   const path = require.resolve("../utils/orderSms");
   const stored = {
     _id: "db-order", order_id: "ORD-SAMPLE", user_id: "owner", service_name: "WhatsApp",
-    country: "22", phone: "919000000000", cost: 10, status: "active", otp: "", all_otps: [],
+    country: "22", phone: "919000000000", cost: 10, status: "active", otp: "", all_otps: [], otp_events: [],
   };
   const events = [];
   const deliveries = [];
@@ -79,6 +79,7 @@ test("new SMS messages notify the order owner once and only after they are saved
         if (stored.status !== filter.status || stored.otp === filter.otp.$ne || stored.all_otps.includes(filter.all_otps.$ne)) return null;
         Object.assign(stored, update.$set);
         stored.all_otps.push(update.$addToSet.all_otps);
+        stored.otp_events.push(update.$push.otp_events);
         events.push("saved");
         return { ...stored };
       },
@@ -134,4 +135,6 @@ test("new SMS messages notify the order owner once and only after they are saved
   assert.deepEqual(deliveries.map(({ code }) => code), ["001234", "654321"]);
   assert.equal(deliveries[0].country, "India");
   assert.equal(stored.refund_issued, true);
+  assert.deepEqual(stored.otp_events.map(event => event.message), ["001234", "654321"]);
+  assert.ok(stored.otp_events.every(event => Number.isFinite(new Date(event.received_at).getTime())));
 });

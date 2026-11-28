@@ -26,6 +26,15 @@ if (DB_TYPE === "mysql") {
         this.setDataValue('all_otps', JSON.stringify(val || []));
       }
     },
+    otp_events: {
+      type: DataTypes.TEXT,
+      defaultValue: "[]",
+      get() {
+        const value = this.getDataValue("otp_events");
+        try { return JSON.parse(value || "[]"); } catch (_) { return []; }
+      },
+      set(value) { this.setDataValue("otp_events", JSON.stringify(value || [])); },
+    },
     status: {
       type: DataTypes.ENUM("active", "completed", "refunded", "expired", "cancelled"),
       defaultValue: "active",
@@ -87,6 +96,7 @@ if (DB_TYPE === "mysql") {
       phone:             { type: String, default: "" },
       otp:               { type: String, default: "" },
       all_otps:          [{ type: String }],
+      otp_events: [{ message: { type: String, required: true }, received_at: { type: Date, required: true } }],
       status: {
         type: String,
         enum: ["active", "completed", "refunded", "expired", "cancelled"],
