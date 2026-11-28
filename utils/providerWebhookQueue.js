@@ -24,16 +24,36 @@ async function saveUnmatchedCallback(server, externalOrderId, otp, body = {}) {
     external_order_id: externalOrderId, otp, status: String(body.status || body.state || "").slice(0, 80),
     payload: JSON.stringify({ status: body.status, state: body.state }), state: "pending",
   };
+  let callback;
   try {
     const existing = await Callback.findOne({ dedupe_key });
     if (existing) {
-      await Callback.findOneAndUpdate({ dedupe_key }, { $inc: { attempts: 1 } }, { new: true });
-    } else await Callback.create(data);
+      callback = await Callback.findOneAndUpdate({ dedupe_key }, { $inc: { attempts: 1 } }, { new: true }) || existing;
+    } else callback = await Callback.create(data);
   } catch (error) {
     if (!(error?.code === 11000 || error?.name === "SequelizeUniqueConstraintError")) throw error;
+    callback = await Callback.findOne({ dedupe_key });
   }
   console.info("[Provider webhook]", "OTP_QUEUED_UNMATCHED", { server: serverId(server), external_order_id: externalOrderId });
-  return { dedupe_key };
+  return { dedupe_key, callback_id: callback?._id || callback?.id || null, state: callback?.state || "pending" };
+}
+
+// Recheck the exact callback after persisting it. This closes the race where
+// the order commits just after the webhook's first lookup and the allocation
+// path's replay lookup runs just before the queue insert.
+async function retryCallback(callbackId, knownServer) {
+  if (!callbackId || !databaseReady()) return false;
+  const callback = await Callback.findOne({ _id: callbackId, state: "pending" });
+  if (!callback) return false;
+  let server = knownServer || null;
+  if (!server && callback.server_id) {
+    try { server = await Server.findById(callback.server_id); } catch (_) {}
+  }
+  if (!server && callback.server_name) server = await Server.findOne({ name: callback.server_name });
+  if (!server) return false;
+  const result = await findWebhookOrder(server, callback.external_order_id, { status: "active" });
+  if (result.ambiguous || !result.order) return false;
+  return deliverCallback(result.order, callback);
 }
 
 async function retryForOrder(order) {
@@ -95,4 +115,4 @@ async function retryPendingCallbacks(limit = 100) {
   return matched;
 }
 
-module.exports = { saveUnmatchedCallback, retryForOrder, retryPendingCallbacks };
+module.exports = { saveUnmatchedCallback, retryCallback, retryForOrder, retryPendingCallbacks };

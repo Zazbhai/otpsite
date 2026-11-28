@@ -5,7 +5,7 @@ const Server = require("../models/Server");
 const Order = require("../models/Order");
 const { recordOrderSms } = require("../utils/orderSms");
 const { isProviderWebhookEnabled } = require("../public/js/provider-mode");
-const { saveUnmatchedCallback } = require("../utils/providerWebhookQueue");
+const { saveUnmatchedCallback, retryCallback } = require("../utils/providerWebhookQueue");
 const { findWebhookOrder } = require("../utils/providerWebhookMatch");
 
 const router = express.Router();
@@ -118,7 +118,14 @@ router.post("/:server", async (req, res) => {
       }
     }
     if (!order) {
-      await saveUnmatchedCallback(server, externalId || localId, message, body);
+      const queued = await saveUnmatchedCallback(server, externalId || localId, message, body);
+      if (queued.callback_id && await retryCallback(queued.callback_id, server)) {
+        console.info("[Provider webhook]", "OTP_REPLAYED_AFTER_QUEUE_WRITE", {
+          server: serverId,
+          external_order_id: externalId || localId,
+        });
+        return res.json({ received: true, queued: false, order_id: externalId || localId });
+      }
       // The callback is durable at this point. A 200 prevents providers from
       // retrying the same delivery while the queue matcher waits for the order
       // mapping to be committed.

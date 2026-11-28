@@ -83,6 +83,11 @@ async function fixture(t, dbType = "mongodb") {
     "../models/ProviderWebhookCallback": Callback, "../models/Order": Order, "../models/Server": Server,
     "./orderSms": sms, "./providerWebhookMatch": orderMatcher,
   });
+  let beforeRetryCallback = null;
+  const productionRetryCallback = queue.retryCallback;
+  queue.retryCallback = (...args) => beforeRetryCallback
+    ? beforeRetryCallback(productionRetryCallback, ...args)
+    : productionRetryCallback(...args);
   const router = load("routes/providerWebhook.js", {
     "../models/Server": Server,
     "../models/Order": Order, "../utils/orderSms": sms,
@@ -125,7 +130,8 @@ async function fixture(t, dbType = "mongodb") {
     orders.push(row);
     return row;
   };
-  return { send, add, serverConfig, orders, callbacks, notifications, adminNotifications, base, Order, queue, services, logs, maintenance: value => { maintenance = value; } };
+  return { send, add, serverConfig, orders, callbacks, notifications, adminNotifications, base, Order, queue, services, logs,
+    beforeRetryCallback: callback => { beforeRetryCallback = callback; }, maintenance: value => { maintenance = value; } };
 }
 
 for (const dbType of ["mysql", "mongodb"]) {
@@ -203,6 +209,24 @@ test("callback before order mapping is durably queued and delivered when mapping
   assert.equal(f.callbacks[0].state, "matched");
   assert.equal((await f.send(payload)).status, 200);
   assert.deepEqual(order.all_otps, [payload.otp]);
+});
+
+test("callback is rechecked after queue persistence when the order commits during the lookup race", async t => {
+  const f = await fixture(t);
+  const payload = { external_order_id: "commit-race-provider-id", otp: "001234" };
+  let order;
+  f.beforeRetryCallback(async (retryCallback, callbackId, server) => {
+    // Simulate the allocation transaction committing after the first order
+    // lookup but before the webhook performs its post-queue retry.
+    order = f.add({ external_order_id: payload.external_order_id, provider_order_id: payload.external_order_id });
+    return retryCallback(callbackId, server);
+  });
+  const result = await f.send(payload);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.queued, false);
+  assert.equal(order.otp, payload.otp);
+  assert.equal(order.status, "completed");
+  assert.equal(f.callbacks[0].state, "matched");
 });
 
 test("getNumber does not send an external_order_id parameter", async () => {
