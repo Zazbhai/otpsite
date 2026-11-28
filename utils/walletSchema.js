@@ -51,7 +51,14 @@ async function ensureRebuySchema(sequelize) {
   }
   const indexes = await sequelize.query("SELECT INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Orders' AND INDEX_NAME = 'idx_orders_status_next_check'", { type: QueryTypes.SELECT });
   if (!indexes.length) await sequelize.query("CREATE INDEX `idx_orders_status_next_check` ON `Orders` (`status`, `next_check_at`)");
-  await sequelize.query("UPDATE `Orders` SET `next_check_at` = DATE_ADD(COALESCE(`last_check_at`, `createdAt`), INTERVAL GREATEST(COALESCE(`check_interval`, 3), 3) SECOND) WHERE `status` = 'active' AND `next_check_at` IS NULL");
+  await sequelize.query("UPDATE `Orders` SET `next_check_at` = DATE_ADD(COALESCE(`last_check_at`, `createdAt`), INTERVAL GREATEST(COALESCE(`check_interval`, 3), 1) SECOND) WHERE `status` = 'active' AND `next_check_at` IS NULL");
+}
+async function ensurePollingLeaseSchema(sequelize) {
+  const { QueryTypes } = require("sequelize");
+  const columns = await sequelize.query(
+    "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Orders' AND COLUMN_NAME = 'poll_lease_until'",
+    { type: QueryTypes.SELECT });
+  if (!columns.length) await sequelize.query("ALTER TABLE `Orders` ADD COLUMN `poll_lease_until` DATETIME NULL");
 }
 async function ensureOtpEventSchema(sequelize) {
   const { QueryTypes } = require("sequelize");
@@ -60,4 +67,4 @@ async function ensureOtpEventSchema(sequelize) {
     { type: QueryTypes.SELECT });
   if (!columns.length) await sequelize.query("ALTER TABLE `Orders` ADD COLUMN `otp_events` LONGTEXT NULL");
 }
-module.exports = { ensureWalletSchema, ensureReferenceSchema, ensureRebuySchema, ensureOtpEventSchema };
+module.exports = { ensureWalletSchema, ensureReferenceSchema, ensureRebuySchema, ensureOtpEventSchema, ensurePollingLeaseSchema };

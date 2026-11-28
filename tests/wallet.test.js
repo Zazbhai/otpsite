@@ -502,6 +502,43 @@ test("watcher resolves a renamed provider through the saved server ID", async ()
   assert.equal(f.serverLookupCount || 0, 0);
 });
 
+for (const latency of [400, 1800]) test(`one-second server polling schedules from request start with ${latency}ms provider latency`, async () => {
+  const f = walletFixture();
+  let clock = Date.now(), calls = 0;
+  const startedAt = clock;
+  class ClockDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [clock])); }
+    static now() { return clock; }
+  }
+  const order = await f.models.Order.create({ _id: "cadence", status: "active", server_name: "s",
+    external_order_id: "provider-cadence", check_interval: 30, next_check_at: new Date(0), otp: "", all_otps: [] });
+  const watcher = watcherFixture(f, async () => {
+    calls++; clock += latency; return { status: "waiting" };
+  }, undefined, { check_interval: 1 }, { Date: ClockDate });
+  await watcher.syncOrder(order);
+  const expectedAt = startedAt + Math.max(1000, latency);
+  assert.equal(f.tables.orders[0].next_check_at.getTime(), expectedAt);
+  assert.equal(f.tables.orders[0].last_check_at.getTime(), startedAt);
+  assert.equal(f.tables.orders[0].poll_lease_until, null);
+  clock = expectedAt - 1;
+  await watcher.syncOrder(order);
+  assert.equal(calls, 1);
+  clock = expectedAt;
+  await watcher.syncOrder(order);
+  assert.equal(calls, 2);
+});
+
+test("provider backoff overrides a short configured polling interval", async () => {
+  const f = walletFixture();
+  const retryAt = Date.now() + 10000;
+  const order = await f.models.Order.create({ _id: "backoff", status: "active", server_name: "s",
+    external_order_id: "provider-backoff", check_interval: 1, next_check_at: new Date(0) });
+  const watcher = watcherFixture(f, async () => ({ error: "Provider rate limited", rate_limited: true, retry_at: retryAt }),
+    undefined, { check_interval: 1 });
+  await watcher.syncOrder(order);
+  assert.equal(f.tables.orders[0].next_check_at.getTime(), retryAt);
+});
+
 test("separate workers share the database polling lease for an active order", async () => {
   const f = walletFixture();
   const order = await f.models.Order.create({ _id: "shared-lease", order_id: "shared-lease", user_id: "u1",
@@ -513,7 +550,7 @@ test("separate workers share the database polling lease for an active order", as
   const workerB = watcherFixture(f, slowPoll);
   const running = workerA.syncOrder(order);
   await pollStarted;
-  assert.ok(f.tables.orders[0].next_check_at > new Date());
+  assert.ok(f.tables.orders[0].poll_lease_until > new Date());
   await workerB.syncOrder({ _id: "shared-lease" });
   assert.equal(calls, 1);
   finish({ status: "waiting" });
@@ -542,7 +579,7 @@ for (const phase of ["polling", "webhook cancellation"]) test(`long ${phase} ren
   clock += 60000;
   renew();
   await new Promise(setImmediate);
-  assert.equal(f.tables.orders[0].next_check_at.getTime(), clock + 70000);
+  assert.equal(f.tables.orders[0].poll_lease_until.getTime(), clock + 70000);
   clock += 20000; // The original lease has now expired.
   await second.syncOrder(order);
   assert.equal(calls, 1);
@@ -551,9 +588,13 @@ for (const phase of ["polling", "webhook cancellation"]) test(`long ${phase} ren
   renew();
   await new Promise(setImmediate);
   assert.equal(f.tables.orders[0].next_check_at.getTime(), changedModeAt.getTime());
+  assert.equal(f.tables.orders[0].poll_lease_until.getTime(), clock + 70000);
+  await second.syncOrder(order);
+  assert.equal(calls, 1, "changing a schedule must not unlock an in-flight provider request");
   finish(webhook ? { success: false } : { status: "waiting" });
   await running;
   assert.equal(f.tables.orders[0].next_check_at.getTime(), changedModeAt.getTime());
+  assert.equal(f.tables.orders[0].poll_lease_until, null);
 });
 
 test("watcher completes an active order when the provider repeats an OTP already saved by an API poll", async () => {
@@ -1140,6 +1181,19 @@ test("OTP timing migration adds its event column only when missing", async () =>
   ]);
 });
 
+test("polling lease migration adds the MySQL column once", async () => {
+  const { ensurePollingLeaseSchema } = require("../utils/walletSchema");
+  let exists = false;
+  const changes = [];
+  const db = { query: async sql => {
+    if (sql.includes("INFORMATION_SCHEMA")) return exists ? [{ COLUMN_NAME: "poll_lease_until" }] : [];
+    exists = true; changes.push(sql); return [];
+  } };
+  await ensurePollingLeaseSchema(db);
+  await ensurePollingLeaseSchema(db);
+  assert.deepEqual(changes, ["ALTER TABLE `Orders` ADD COLUMN `poll_lease_until` DATETIME NULL"]);
+});
+
 test("cancel-for-rebuy originals cannot be reactivated by website or API next-SMS requests", async () => {
   const f = walletFixture();
   f.tables.users[0].api_key = "test-key";
@@ -1545,7 +1599,8 @@ test("watcher polls stay bounded and API status reads do not consume polling cap
   const f = walletFixture();
   f.tables.users[0].api_key = "test-key";
   const orders = [];
-  for (let i = 0; i < 25; i++) orders.push(await f.models.Order.create({
+  const capacity = require("../utils/pollingConfig").POLL_CONCURRENCY;
+  for (let i = 0; i < capacity + 15; i++) orders.push(await f.models.Order.create({
     _id: `bounded-${i}`, order_id: `bounded-${i}`, external_order_id: `provider-${i}`,
     user_id: "u1", status: "active", otp: "", all_otps: [], server_name: "s", next_check_at: new Date(0),
   }));
@@ -1556,31 +1611,32 @@ test("watcher polls stay bounded and API status reads do not consume polling cap
     return new Promise(resolve => pending.set(id, () => { active--; resolve({ status: "waiting" }); }));
   });
   t.after(() => { for (const finish of pending.values()) finish(); });
-  const initial = orders.slice(0, 10).map(order => watcher.syncOrder(order));
+  const initial = orders.slice(0, capacity).map(order => watcher.syncOrder(order));
   await new Promise(setImmediate);
-  assert.equal(active, 10);
+  assert.equal(active, capacity);
+  assert.equal(await watcher.syncOrder(orders[capacity]), null);
   const routes = routesFixture(f, async () => ({}), undefined, undefined, undefined, watcher.syncOrder);
-  await Promise.all(orders.slice(10).map(async order => {
+  await Promise.all(orders.slice(capacity).map(async order => {
     const result = response();
     await routes.gateway({ method: "GET", query: { api_key: "test-key", action: "getStatus", id: order.order_id } }, result);
     assert.equal(result.body, "STATUS_WAIT_CODE");
   }));
   await new Promise(setImmediate);
-  assert.equal(started.size, 10);
-  assert.ok(f.tables.orders.slice(10).every(order => order.next_check_at.getTime() === 0));
+  assert.equal(started.size, capacity);
+  assert.ok(f.tables.orders.slice(capacity).every(order => order.next_check_at.getTime() === 0));
   for (const finish of pending.values()) finish();
   pending.clear();
   await Promise.all(initial);
   // Later watcher passes still process every skipped order.
-  for (let offset = 10; offset < orders.length; offset += 10) {
-    const batch = orders.slice(offset, offset + 10).map(order => watcher.syncOrder(order));
+  for (let offset = capacity; offset < orders.length; offset += capacity) {
+    const batch = orders.slice(offset, offset + capacity).map(order => watcher.syncOrder(order));
     await new Promise(setImmediate);
     for (const finish of pending.values()) finish();
     pending.clear();
     await Promise.all(batch);
   }
-  assert.equal(started.size, 25);
-  assert.equal(peak, 10);
+  assert.equal(started.size, orders.length);
+  assert.equal(peak, capacity);
   assert.equal(active, 0);
 });
 
@@ -1604,7 +1660,7 @@ test("background watcher starts new work while one provider request remains pend
   let rows = [{ _id: "slow", status: "active", next_check_at: new Date(0) }];
   const watcher = moduleFrom("utils/orderWatcher.js", {
     "../models/Order": { find(filter) {
-      const query = { sort() { return query; }, limit: async n => rows.filter(sift(filter)).slice(0, n) };
+      const query = { select() { return query; }, sort() { return query; }, limit: async n => rows.filter(sift(filter)).slice(0, n) };
       return query;
     } },
     "./db": { DB_TYPE: "mongodb" },
@@ -1629,7 +1685,7 @@ test("background recovery does not block due-order polling", async () => {
   const recovery = new Promise(resolve => { releaseRecovery = resolve; });
   const watcher = moduleFrom("utils/orderWatcher.js", {
     "../models/Order": { find: () => {
-      const query = { sort() { return query; }, limit: async () => [{ _id: "due", status: "active", next_check_at: new Date(0) }] };
+      const query = { select() { return query; }, sort() { return query; }, limit: async () => [{ _id: "due", status: "active", next_check_at: new Date(0) }] };
       return query;
     } },
     "./db": { DB_TYPE: "mongodb" },
@@ -1644,18 +1700,20 @@ test("background recovery does not block due-order polling", async () => {
   releaseRecovery();
 });
 
-test("switching delivery mode reschedules active orders by stable server ID and legacy name", async () => {
+test("server edits reschedule active orders and copy the new interval without changing polling leases", async () => {
   const calls = [];
   const rescheduler = moduleFrom("utils/orderRescheduler.js", {
     "../models/Order": { updateMany: async (...args) => { calls.push(args); return { modifiedCount: 1 }; } },
     "./db": { DB_TYPE: "mongodb" },
   });
-  const result = await rescheduler.rescheduleActiveOrdersForServer({ _id: "stable-id", name: "Current name" });
+  const result = await rescheduler.rescheduleActiveOrdersForServer({ _id: "stable-id", name: "Current name", check_interval: 1 });
   assert.equal(result.modifiedCount, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0][0])), { status: "active", $or: [
     { server_id: "stable-id" }, { server_name: "Current name" },
   ] });
   assert.ok(calls[0][1].$set.next_check_at instanceof Date);
+  assert.equal(calls[0][1].$set.check_interval, 1);
+  assert.equal(calls[0][1].$set.poll_lease_until, undefined);
 });
 
 test("MySQL delivery-mode changes reschedule by server ID and legacy name", async () => {
@@ -1664,13 +1722,15 @@ test("MySQL delivery-mode changes reschedule by server ID and legacy name", asyn
     "../models/Order": { update: async (...args) => { calls.push(args); return [2]; } },
     "./db": { DB_TYPE: "mysql" },
   });
-  const result = await rescheduler.rescheduleActiveOrdersForServer({ id: 7, name: "Current name" });
+  const result = await rescheduler.rescheduleActiveOrdersForServer({ id: 7, name: "Current name", check_interval: 2 });
   assert.deepEqual(result, [2]);
   assert.equal(calls[0][1].where.status, "active");
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0][1].where[Op.or])), [
     { server_id: "7" }, { server_name: "Current name" },
   ]);
   assert.ok(calls[0][0].next_check_at instanceof Date);
+  assert.equal(calls[0][0].check_interval, 2);
+  assert.equal(calls[0][0].poll_lease_until, undefined);
 });
 
 test("MySQL due-order query selects the primary key required to sync an order", async () => {
@@ -1689,17 +1749,17 @@ test("MySQL due-order query selects the primary key required to sync an order", 
   assert.equal(syncedId, 42);
 });
 
-test("background watcher drains 1,000 due orders in bounded batches without duplicate work", async () => {
+test("background watcher drains 1,000 fast due orders within three seconds in bounded batches", async () => {
   const sift = require("sift").default;
   const ObjectId = require("mongoose").Types.ObjectId;
   const started = [];
-  let tick, active = 0, peak = 0;
+  let tick, tickMs, active = 0, peak = 0;
   const rows = Array.from({ length: 1000 }, (_, i) => ({
     _id: new ObjectId(), label: `scale-${i}`, status: "active", next_check_at: new Date(0),
   }));
   const watcher = moduleFrom("utils/orderWatcher.js", {
     "../models/Order": { find(filter) {
-      const query = { sort() { return query; }, limit: async n => rows.filter(sift(filter)).slice(0, n) };
+      const query = { select() { return query; }, sort() { return query; }, limit: async n => rows.filter(sift(filter)).slice(0, n) };
       return query;
     } },
     "./db": { DB_TYPE: "mongodb" },
@@ -1711,16 +1771,17 @@ test("background watcher drains 1,000 due orders in bounded batches without dupl
       if (row) row.next_check_at = new Date(Date.now() + 60000);
       active--;
     } },
-  }, { setInterval(callback) { tick = callback; }, console: { log() {}, error() {} } });
+  }, { setInterval(callback, ms) { tick = callback; tickMs = ms; }, console: { log() {}, error() {} } });
   watcher.startWatcher();
-  for (let i = 0; i < 100; i++) {
+  assert.ok(tickMs <= 250);
+  for (let elapsed = 0; elapsed < 3000 && started.length < 1000; elapsed += tickMs) {
     await tick();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(active, 0);
   }
   assert.equal(started.length, 1000);
   assert.equal(new Set(started).size, 1000);
-  assert.ok(peak <= 10);
+  assert.ok(peak <= require("../utils/pollingConfig").POLL_CONCURRENCY);
 });
 
 test("private order history requires the server secret and returns only provider order ID and status", async () => {

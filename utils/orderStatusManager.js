@@ -7,9 +7,10 @@ const { refundOrder, hasOtp } = require("./wallet");
 const { acquireLock, releaseLock } = require("./orderLocks");
 const { isProviderWebhookEnabled } = require("../public/js/provider-mode");
 const { providerOrderId } = require("./providerOrderId");
+const { POLL_CONCURRENCY, pollingIntervalSeconds } = require("./pollingConfig");
 // Shared by the watcher and client-triggered checks in this process. Busy
 // orders remain due in the database for a later watcher tick; no queue grows.
-const SYNC_CONCURRENCY = 10;
+const SYNC_CONCURRENCY = POLL_CONCURRENCY;
 let runningSyncs = 0;
 
 function announce(order) {
@@ -40,14 +41,14 @@ async function syncOrder(orderIdOrDoc) {
   const id = String(orderIdOrDoc?._id || orderIdOrDoc?.id || orderIdOrDoc);
   if (runningSyncs >= SYNC_CONCURRENCY || !acquireLock(id)) return null;
   runningSyncs++;
-  let leaseTimer, renewingLease, ownedLease, nextRunAt;
+  let leaseTimer, renewingLease, ownedLease, ownedSchedule, nextRunAt;
   try {
     // Supplied watcher/route documents may predate a concurrent cancellation.
     let order = await Order.findById(id);
     if (!order || order.status !== "active") return order;
     const now = new Date();
     const expired = order.expires_at && new Date(order.expires_at) <= now;
-    const interval = Math.max(3000, Number(order.check_interval) * 1000 || 3000);
+    let interval = pollingIntervalSeconds(order.check_interval) * 1000;
     let response;
     const nextCheckAt = order.next_check_at ? new Date(order.next_check_at) :
       (order.last_check_at ? new Date(new Date(order.last_check_at).getTime() + interval) : null);
@@ -62,18 +63,23 @@ async function syncOrder(orderIdOrDoc) {
     }
     const leaseUntil = new Date(now.getTime() + Math.max(interval, 70000));
     const claimed = await Order.findOneAndUpdate({
-      _id: id, status: "active", $or: [{ next_check_at: null }, { next_check_at: { $lte: now } }],
-    }, { $set: { next_check_at: leaseUntil } }, { new: true });
+      _id: id, status: "active", $and: [
+        { $or: [{ next_check_at: null }, { next_check_at: { $lte: now } }] },
+        { $or: [{ poll_lease_until: null }, { poll_lease_until: { $lte: now } }] },
+      ],
+    }, { $set: { poll_lease_until: leaseUntil } }, { new: true });
     if (!claimed) return Order.findById(id);
     order = claimed;
+    ownedSchedule = order.next_check_at || null;
+    nextRunAt = new Date(now.getTime() + interval);
     // Long provider calls retain their database lease across worker processes.
-    // Only extend the lease we own; a mode change can invalidate it safely.
+    // Only extend the lease we own; schedule changes retain this lock.
     ownedLease = leaseUntil;
     leaseTimer = setInterval(() => {
       if (renewingLease) return;
       const renewedUntil = new Date(Date.now() + Math.max(interval, 70000));
-      renewingLease = Order.findOneAndUpdate({ _id: id, status: "active", next_check_at: ownedLease }, {
-        $set: { next_check_at: renewedUntil },
+      renewingLease = Order.findOneAndUpdate({ _id: id, status: "active", poll_lease_until: ownedLease }, {
+        $set: { poll_lease_until: renewedUntil },
       }, { new: true }).then(updated => {
         if (updated) ownedLease = renewedUntil;
         else clearInterval(leaseTimer);
@@ -88,6 +94,8 @@ async function syncOrder(orderIdOrDoc) {
       try { server = await Server.findById(order.server_id); } catch (_) {}
     }
     if (!server) server = await Server.findOne({ name: order.server_name });
+    interval = pollingIntervalSeconds(server?.check_interval, interval / 1000) * 1000;
+    nextRunAt = new Date(now.getTime() + interval);
     const webhookOnly = isProviderWebhookEnabled(server);
     // A provider activation ID is the only correlation key returned by the
     // polling API. If legacy data contains duplicate active rows for that ID,
@@ -107,6 +115,7 @@ async function syncOrder(orderIdOrDoc) {
       response = { status: "expired" };
       nextRunAt = new Date(now.getTime() + interval);
     } else if (providerOrderId(order) && server?.api_check_status_url) {
+      const pollStartedAt = new Date();
       try {
         response = await providerApi.checkStatus(server, providerOrderId(order));
       } catch (error) {
@@ -118,7 +127,7 @@ async function syncOrder(orderIdOrDoc) {
       }
       if (!response.error && response.otp?.trim()) {
         const saved = await recordOrderSms(order, response.otp, {
-          complete: response.status === "completed" && !order.multi_otp_enabled, checkedAt: now,
+          complete: response.status === "completed" && !order.multi_otp_enabled, checkedAt: pollStartedAt,
         });
         if (saved?.multi_otp_enabled && response.status === "completed") {
           providerApi.retryOrder(server, providerOrderId(order)).catch(() => {});
@@ -126,10 +135,14 @@ async function syncOrder(orderIdOrDoc) {
       }
       // Only bookkeeping fields are updated. Never save a pre-network document.
       const checkedAt = new Date();
-      const scheduledAt = response.retry_at ? new Date(response.retry_at) : new Date(checkedAt.getTime() + interval);
+      // Intervals measure request starts. A slow response must not add another
+      // full interval; an overdue order gets one new check, never catch-up bursts.
+      const scheduledAt = new Date(Math.max(pollStartedAt.getTime() + interval, checkedAt.getTime(),
+        response.retry_at ? new Date(response.retry_at).getTime() : 0));
       nextRunAt = scheduledAt;
       order = await Order.findOneAndUpdate({ _id: id, status: "active" }, {
-        $set: { last_check_at: checkedAt, ...(response.status === "waiting" ? { verification_count: 0 } : {}) },
+        $set: { last_check_at: pollStartedAt,
+          ...(response.status === "waiting" ? { verification_count: 0 } : {}) },
         ...(!response.error && response.status !== "waiting" && !response.otp?.trim()
           ? { $inc: { verification_count: 1 } } : {}),
       }, { new: true });
@@ -183,9 +196,16 @@ async function syncOrder(orderIdOrDoc) {
       if (renewingLease) await renewingLease;
       // Keep the lease through slow cancellation calls too. Publish the next
       // check only once processing finishes, without overwriting a mode switch.
-      if (ownedLease && nextRunAt) await Order.findOneAndUpdate({
-        _id: id, status: "active", next_check_at: ownedLease,
-      }, { $set: { next_check_at: nextRunAt } }, { new: true });
+      if (ownedLease) {
+        // Admin edits may reschedule a running order. Keep that new schedule,
+        // while retaining the independent lease until this request finishes.
+        const released = nextRunAt && await Order.findOneAndUpdate({
+          _id: id, status: "active", poll_lease_until: ownedLease, next_check_at: ownedSchedule,
+        }, { $set: { next_check_at: nextRunAt, poll_lease_until: null } }, { new: true });
+        if (!released) await Order.findOneAndUpdate({ _id: id, poll_lease_until: ownedLease }, {
+          $set: { poll_lease_until: null },
+        }, { new: true });
+      }
     } finally {
       releaseLock(id);
       runningSyncs--;

@@ -1142,6 +1142,9 @@ router.post("/servers", async (req, res) => {
       return res.status(400).json({ error: "Please select a country" });
     }
     const serverData = { ...req.body };
+    if (serverData.check_interval !== undefined && (!Number.isInteger(Number(serverData.check_interval)) || Number(serverData.check_interval) < 1 || Number(serverData.check_interval) > 60)) {
+      return res.status(400).json({ error: "Polling interval must be a whole number from 1 to 60 seconds" });
+    }
     serverData.otp_webhook_enabled = parseWebhookEnabled(req.body.otp_webhook_enabled);
     if (!String(serverData.otp_webhook_secret || "").trim()) serverData.otp_webhook_secret = randomBytes(32).toString("hex");
     const server = await Server.create(serverData);
@@ -1166,6 +1169,9 @@ router.put("/servers/:id", async (req, res) => {
       return res.status(400).json({ error: "Please select a country" });
     }
     const serverFields = { ...req.body };
+    if (serverFields.check_interval !== undefined && (!Number.isInteger(Number(serverFields.check_interval)) || Number(serverFields.check_interval) < 1 || Number(serverFields.check_interval) > 60)) {
+      return res.status(400).json({ error: "Polling interval must be a whole number from 1 to 60 seconds" });
+    }
     const existingServer = await Server.findById(req.params.id);
     if (!existingServer) return res.status(404).json({ error: "Server not found" });
     const webhookWasEnabled = isProviderWebhookEnabled(existingServer);
@@ -1179,7 +1185,8 @@ router.put("/servers/:id", async (req, res) => {
     if (!persisted || isProviderWebhookEnabled(persisted) !== serverFields.otp_webhook_enabled) {
       throw new Error("OTP delivery mode was not saved. Reload the server and try again.");
     }
-    if (webhookWasEnabled !== serverFields.otp_webhook_enabled) {
+    if (webhookWasEnabled !== serverFields.otp_webhook_enabled ||
+        (serverFields.check_interval !== undefined && Number(existingServer.check_interval) !== Number(serverFields.check_interval))) {
       await require("../utils/orderRescheduler").rescheduleActiveOrdersForServer(server);
     }
     

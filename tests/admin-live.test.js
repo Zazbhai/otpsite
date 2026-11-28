@@ -182,11 +182,12 @@ function adminRouter(dbType, overrides = {}) {
     if (name === "../utils/adminRealtime") return { streamAdminChanges: (req, res) => res.json({ streamed: true }) };
     if (name === "../utils/orderRescheduler") return { rescheduleActiveOrdersForServer: async server => {
       const alternatives = [{ server_id: String(server.id || server._id) }, { server_name: server.name }];
+      const changes = { next_check_at: new Date(), ...(server.check_interval === undefined ? {} : { check_interval: server.check_interval }) };
       if (dbType === "mysql") {
         const { Op } = require("sequelize");
-        return models.Order.update({ next_check_at: new Date() }, { where: { status: "active", [Op.or]: alternatives } });
+        return models.Order.update(changes, { where: { status: "active", [Op.or]: alternatives } });
       }
-      return models.Order.updateMany({ status: "active", $or: alternatives }, { $set: { next_check_at: new Date() } });
+      return models.Order.updateMany({ status: "active", $or: alternatives }, { $set: changes });
     } };
     if (name.startsWith("../utils/")) return {};
     return require(name);
@@ -361,6 +362,35 @@ for (const dbType of ["mysql", "mongodb"]) {
     const alternatives = dbType === "mysql" ? filter[require("sequelize").Op.or] : filter.$or;
     assert.deepEqual(alternatives, [{ server_id: "s1" }, { server_name: "Provider" }]);
     await handler({ params: { id: "s1" }, body: { country_id: "country", otp_webhook_enabled: false } }, response);
+    assert.equal(updates.length, 1);
+  });
+
+  test(`${dbType}: editing the server interval updates active orders even when delivery mode is unchanged`, async () => {
+    const updates = [];
+    let stored = { _id: "s1", id: "s1", name: "Provider", check_interval: 30, otp_webhook_enabled: false, otp_webhook_secret: "secret" };
+    const { router } = adminRouter(dbType, {
+      Server: {
+        findById: async () => ({ ...stored }),
+        findByIdAndUpdate: async (_id, fields) => (stored = { ...stored, ...fields }),
+      },
+      Order: { update: async (...args) => updates.push(args), updateMany: async (...args) => updates.push(args) },
+    });
+    const handler = router.stack.find(layer => layer.route?.path === "/servers/:id" && layer.route.methods.put).route.stack.at(-1).handle;
+    let status = 200;
+    const res = { json() {}, status(value) { status = value; return this; } };
+    const save = check_interval => handler({ params: { id: "s1" }, body: { country_id: "country", check_interval } }, res);
+    await save(1);
+    assert.equal(status, 200);
+    assert.equal(updates.length, 1);
+    const fields = dbType === "mysql" ? updates[0][0] : updates[0][1].$set;
+    assert.equal(fields.check_interval, 1);
+    assert.equal(fields.poll_lease_until, undefined);
+    await save(1);
+    assert.equal(updates.length, 1, "unchanged interval should not reschedule all active orders");
+    for (const invalid of [0, -1, 1.5, 61, "invalid"]) {
+      await save(invalid);
+      assert.equal(status, 400);
+    }
     assert.equal(updates.length, 1);
   });
 }

@@ -128,8 +128,13 @@ test("new SMS messages notify the order owner once and only after they are saved
   assert.equal(await recordOrderSms(stored, "old-otp", { complete: true }), null);
   assert.equal(events.length, 0);
   assert.equal(stored.refund_issued, undefined);
-  const first = await Promise.all([recordOrderSms(stored, "001234"), recordOrderSms(stored, "001234")]);
+  stored.next_check_at = new Date(1000);
+  stored.poll_lease_until = new Date(Date.now() + 70000);
+  const lease = stored.poll_lease_until.getTime();
+  const first = await Promise.all([recordOrderSms(stored, "001234", { checkedAt: new Date() }), recordOrderSms(stored, "001234")]);
   assert.equal(first.filter(Boolean).length, 1);
+  assert.equal(stored.next_check_at.getTime(), 1000, "SMS persistence must not reschedule a running poll");
+  assert.equal(stored.poll_lease_until.getTime(), lease);
   await recordOrderSms(stored, "654321");
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(deliveries.map(({ code }) => code), ["001234", "654321"]);

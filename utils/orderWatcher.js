@@ -1,5 +1,6 @@
 const Order = require("../models/Order");
 const { syncOrder } = require("./orderStatusManager");
+const { POLL_CONCURRENCY, WATCH_INTERVAL_MS } = require("./pollingConfig");
 
 /**
  * Background watcher that periodically synchronizes all active orders.
@@ -14,7 +15,7 @@ function startWatcher() {
   // Keep both a stable string key (for local de-duplication) and the native
   // database ID (ObjectId/number) used by the indexed exclusion query.
   const inFlight = new Map();
-  const CONCURRENCY = 10;
+  const CONCURRENCY = POLL_CONCURRENCY;
 
   // Wake frequently, but only load orders whose indexed check time has arrived.
   setInterval(async () => {
@@ -48,13 +49,14 @@ function startWatcher() {
               where: {
                   status: "active",
                   id: { [Op.notIn]: [...inFlight.values()] },
+                  [Op.and]: [{ [Op.or]: [{ poll_lease_until: null }, { poll_lease_until: { [Op.lte]: now } }] }],
                   [Op.or]: [
                   { next_check_at: null },
                   { next_check_at: { [Op.lte]: now } }
                   ]
               },
               // Project only fields needed for syncOrder to save memory
-              attributes: ['id', 'order_id', 'user_id', 'status', 'external_order_id', 'server_name', 'check_interval', 'last_check_at', 'next_check_at', 'expires_at', 'min_cancel_at', 'cost', 'multi_otp_enabled', 'otp', 'all_otps', 'rebuy_ignored_otps', 'verification_count', 'refund_issued'],
+              attributes: ['id'],
               order: [['next_check_at', 'ASC'], ['id', 'ASC']],
               limit: capacity,
           });
@@ -63,20 +65,19 @@ function startWatcher() {
           dueOrders = await Order.find({
               status: "active",
               _id: { $nin: [...inFlight.values()] },
+              $and: [{ $or: [{ poll_lease_until: null }, { poll_lease_until: { $lte: now } }] }],
               $or: [
                   { next_check_at: { $exists: false } },
                   { next_check_at: null },
                   { next_check_at: { $lte: now } }
               ]
-          }).sort({ next_check_at: 1, _id: 1 }).limit(capacity);
+          }).select("_id").sort({ next_check_at: 1, _id: 1 }).limit(capacity);
       }
 
       if (dueOrders.length === 0) {
         isRunning = false;
         return;
       }
-
-      console.log(`🕒 Order Monitor: Syncing ${dueOrders.length} due orders...`);
 
       // Let each request finish independently; one slow provider must not hold
       // the next batch or stop purchase recovery on subsequent timer ticks.
@@ -94,7 +95,7 @@ function startWatcher() {
     } finally {
       isRunning = false;
     }
-  }, 3000); 
+  }, WATCH_INTERVAL_MS);
 }
 
 module.exports = { startWatcher };
