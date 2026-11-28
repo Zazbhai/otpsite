@@ -93,7 +93,7 @@ async function fixture(t, dbType = "mongodb") {
     "../models/Order": Order, "../utils/orderSms": sms,
     "../utils/providerWebhookQueue": queue,
     "../utils/providerWebhookMatch": orderMatcher,
-  });
+  }, { setImmediate });
   const app = express(), logs = [];
   app.use(load("utils/webhookLogging.js", {}, { console: { info: (...args) => logs.push(args) } }).logProviderWebhook);
   app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf.toString("utf8"); } }));
@@ -211,7 +211,7 @@ test("callback before order mapping is durably queued and delivered when mapping
   assert.deepEqual(order.all_otps, [payload.otp]);
 });
 
-test("callback is rechecked after queue persistence when the order commits during the lookup race", async t => {
+test("queued callback is rechecked in the background when the order commits during the lookup race", async t => {
   const f = await fixture(t);
   const payload = { external_order_id: "commit-race-provider-id", otp: "001234" };
   let order;
@@ -223,9 +223,30 @@ test("callback is rechecked after queue persistence when the order commits durin
   });
   const result = await f.send(payload);
   assert.equal(result.status, 200);
-  assert.equal(result.body.queued, false);
+  assert.equal(result.body.queued, true);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(order.otp, payload.otp);
   assert.equal(order.status, "completed");
+  assert.equal(f.callbacks[0].state, "matched");
+});
+
+test("unmatched callback response does not wait for background order matching", async t => {
+  const f = await fixture(t);
+  const payload = { external_order_id: "slow-background-match", otp: "001234" };
+  let order;
+  f.beforeRetryCallback(async (retryCallback, callbackId, server) => {
+    await new Promise(resolve => setTimeout(resolve, 150));
+    order = f.add({ external_order_id: payload.external_order_id, provider_order_id: payload.external_order_id });
+    return retryCallback(callbackId, server);
+  });
+  const started = Date.now();
+  const result = await f.send(payload);
+  const responseTime = Date.now() - started;
+  assert.equal(result.status, 200);
+  assert.equal(result.body.queued, true);
+  assert.ok(responseTime < 130, `response waited ${responseTime}ms for the delayed matcher`);
+  await new Promise(resolve => setTimeout(resolve, 180));
+  assert.equal(order.otp, payload.otp);
   assert.equal(f.callbacks[0].state, "matched");
 });
 

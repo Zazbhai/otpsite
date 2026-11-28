@@ -123,16 +123,13 @@ router.post("/:server", async (req, res) => {
     }
     if (!order) {
       const queued = await saveUnmatchedCallback(server, externalId || localId, message, body);
-      if (queued.callback_id && await retryCallback(queued.callback_id, server)) {
-        console.info("[Provider webhook]", "OTP_REPLAYED_AFTER_QUEUE_WRITE", {
-          server: serverId,
-          external_order_id: externalId || localId,
-        });
-        return res.json({ received: true, queued: false, order_id: externalId || localId });
-      }
       // The callback is durable at this point. A 200 prevents providers from
       // retrying the same delivery while the queue matcher waits for the order
-      // mapping to be committed.
+      // mapping to be committed. Recheck asynchronously so callback latency
+      // is bounded by the durable queue write, not another order transaction.
+      const callbackId = queued.callback_id;
+      if (callbackId) setImmediate(() => retryCallback(callbackId, server)
+        .catch(error => console.error("[Provider webhook queue] Background retry failed:", error.message)));
       return res.json({ received: true, queued: true, order_id: externalId || localId });
     }
     if (order.status !== "active") {
