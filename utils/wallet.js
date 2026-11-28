@@ -198,7 +198,30 @@ async function finalizePurchase(orderData) {
           $set: { reference: retiredReference },
         }, { ...options, new: true });
       }
-    } else if (await Order.findOne(identity, null, options)) throw new Error("DUPLICATE_EXTERNAL_ORDER");
+    } else {
+      // Providers may recycle an activation ID after its prior refunded or
+      // cancelled order has ended. Keep rejecting any live collision, but
+      // retire the old ledger reference when it is safe to reuse the ID.
+      const liveConflict = await Order.findOne({ $and: [identity, { $or: [
+        { status: "active" },
+        { status: "completed", rebuy_cancelled: { $ne: true } },
+      ] }] }, null, options);
+      if (liveConflict) throw new Error("DUPLICATE_EXTERNAL_ORDER");
+      const previous = await Transaction.findOne({ reference: providerReference }, null, options);
+      if (previous) {
+        const retired = await Order.findOne({ $and: [identity, { order_id: previous.order_id }] }, null, options);
+        if (previous.type !== "purchase" || previous.status !== "completed" || !retired ||
+            !["cancelled", "expired", "refunded"].includes(retired.status) || hasOtp(retired)) {
+          throw new Error("DUPLICATE_EXTERNAL_ORDER");
+        }
+        const retiredReference = "PROVIDER-ORDER:RETIRED:" + require("crypto").createHash("sha256")
+          .update(String(previous.order_id)).digest("hex");
+        const retiredTx = await Transaction.findOneAndUpdate({ _id: previous._id, reference: providerReference }, {
+          $set: { reference: retiredReference },
+        }, { ...options, new: true });
+        if (!retiredTx) throw new Error("DUPLICATE_EXTERNAL_ORDER");
+      }
+    }
     const claimed = await Transaction.findOneAndUpdate({ order_id: orderData.order_id, user_id: String(orderData.user_id), type: "purchase", status: "pending" }, {
       $set: { status: "completed", reference: providerReference },
     }, { ...options, new: true });
@@ -206,6 +229,19 @@ async function finalizePurchase(orderData) {
     if (money(orderData.cost) !== -money(claimed.amount)) throw new Error("ORDER_COST_MISMATCH");
     return DB_TYPE === "mysql" ? Order.create(orderData, options) : (await Order.create([orderData], options))[0];
   }); } catch (err) {
+    // A commit acknowledgement can be lost after both the ledger claim and
+    // order insert have committed. Reconcile by the generated local ID before
+    // callers reverse the reservation or report that allocation failed.
+    try {
+      const existing = await Order.findOne({ order_id: String(orderData.order_id), user_id: String(orderData.user_id) });
+      const providerId = String(orderData.provider_order_id || orderData.external_order_id || "");
+      if (existing && providerId && String(existing.provider_order_id || existing.external_order_id || "") === providerId &&
+          String(existing.phone || "") === String(orderData.phone || "") &&
+          String(existing.server_name || "") === String(orderData.server_name || "") &&
+          money(existing.cost) === money(orderData.cost)) return existing;
+    } catch (_) {
+      // Preserve the original failure if reconciliation cannot reach the DB.
+    }
     if (err.code === 11000 || err.name === "SequelizeUniqueConstraintError") throw new Error("DUPLICATE_EXTERNAL_ORDER");
     throw err;
   }

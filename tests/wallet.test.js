@@ -96,7 +96,7 @@ test("MySQL preserves embedded transaction/lock and supports returning previous 
 
 function walletFixture(dbType = "mysql") {
   const tables = { users: [{ _id: "u1", balance: 10, total_orders: 0, total_spent: 0, has_deposited: false }], orders: [], transactions: [] };
-  let tail = Promise.resolve(), failLedger = false;
+  let tail = Promise.resolve(), failLedger = false, loseNextCommitAck = false;
   const bonuses = [];
   const matches = (row, query) => Object.entries(query).every(([key, value]) => {
     if (key === "$or") return value.some(q => matches(row, q));
@@ -160,8 +160,17 @@ function walletFixture(dbType = "mysql") {
   const db = { DB_TYPE: dbType, withTransaction(callback) {
     const result = tail.then(async () => {
       const snapshot = structuredClone(tables);
-      try { return await callback({ LOCK: { UPDATE: "UPDATE" } }); }
-      catch (err) { Object.assign(tables, snapshot); throw err; }
+      try {
+        const value = await callback({ LOCK: { UPDATE: "UPDATE" } });
+        if (loseNextCommitAck) {
+          loseNextCommitAck = false;
+          throw Object.assign(new Error("Commit acknowledgement lost"), { errorLabels: ["UnknownTransactionCommitResult"] });
+        }
+        return value;
+      } catch (err) {
+        if (!err.errorLabels?.includes("UnknownTransactionCommitResult")) Object.assign(tables, snapshot);
+        throw err;
+      }
     });
     tail = result.catch(() => {});
     return result;
@@ -173,10 +182,23 @@ function walletFixture(dbType = "mysql") {
     "./db": db, "./referralBonus": { processReferralBonus: async (user, base, had) => bonuses.push({ base, had }) },
     "./realtimeEmitter": { emitToUser(userId, event, payload) { balanceEvents.push({ userId, event, payload }); } },
   });
-  return { wallet, tables, models, db, bonuses, balanceEvents, failLedger(value) { failLedger = value; } };
+  return { wallet, tables, models, db, bonuses, balanceEvents, failLedger(value) { failLedger = value; }, loseNextCommitAck() { loseNextCommitAck = true; } };
 }
 
 for (const dbType of ["mysql", "mongodb"]) {
+  test(`${dbType}: allocation finalization reconciles a committed order after a lost commit acknowledgement`, async () => {
+    const f = walletFixture(dbType);
+    await f.wallet.reservePurchase({ userId: "u1", orderId: "uncertain", amount: 4, description: "test" });
+    f.loseNextCommitAck();
+    const order = await f.wallet.finalizePurchase({ order_id: "uncertain", user_id: "u1", cost: 4,
+      server_name: "server", external_order_id: "provider-uncertain", provider_order_id: "provider-uncertain",
+      phone: "919000000000", status: "active", otp: "", all_otps: [] });
+    assert.equal(order.order_id, "uncertain");
+    assert.equal(f.tables.orders.length, 1);
+    assert.equal(f.tables.transactions.find(tx => tx.order_id === "uncertain").status, "completed");
+    assert.equal(f.tables.users[0].balance, 6);
+  });
+
   test(`${dbType}: reservations reject insufficient funds; rollback is idempotent and recoverable`, async () => {
     const f = walletFixture(dbType);
     const results = await Promise.allSettled(Array.from({ length: 10 }, (_, i) => f.wallet.reservePurchase({ userId: "u1", orderId: "o" + i, amount: 6, description: "test" })));
@@ -277,7 +299,24 @@ for (const dbType of ["mysql", "mongodb"]) {
     assert.equal(f.tables.transactions[0].amount, -7.8766);
   });
 
-  test(`${dbType}: duplicate provider ID is rejected, scoped to its server, and failed finalization can be reversed`, async () => {
+  test(`${dbType}: recycled provider IDs can be reused after a no-OTP order is terminal`, async () => {
+    const f = walletFixture(dbType);
+    const data = { user_id: "u1", cost: 2, server_name: "s1", external_order_id: "recycled-id",
+      provider_order_id: "recycled-id", phone: "919000000000", status: "active", otp: "", all_otps: [] };
+    await f.wallet.reservePurchase({ userId: "u1", orderId: "old", amount: 2, description: "test" });
+    const oldOrder = await f.wallet.finalizePurchase({ ...data, order_id: "old" });
+    const activeReference = f.tables.transactions.find(tx => tx.order_id === "old").reference;
+    Object.assign(f.tables.orders.find(order => order.order_id === "old"), { status: "cancelled", refund_issued: true });
+    await f.wallet.reservePurchase({ userId: "u1", orderId: "new", amount: 2, description: "test" });
+    const newOrder = await f.wallet.finalizePurchase({ ...data, order_id: "new" });
+    assert.equal(oldOrder.status, "active");
+    assert.equal(newOrder.order_id, "new");
+    assert.equal(f.tables.orders.length, 2);
+    assert.notEqual(f.tables.transactions.find(tx => tx.order_id === "old").reference, activeReference);
+    assert.equal(f.tables.transactions.find(tx => tx.order_id === "new").reference, activeReference);
+  });
+
+  test(`${dbType}: duplicate provider ID is rejected while the earlier order is still live`, async () => {
     const f = walletFixture(dbType);
     const data = { user_id: "u1", cost: 2, server_name: "s1", external_order_id: "external", status: "active", otp: "" };
     for (const orderId of ["a", "b", "c"]) await f.wallet.reservePurchase({ userId: "u1", orderId, amount: 2, description: "test" });
