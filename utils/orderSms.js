@@ -5,6 +5,7 @@ const UserWebhook = require("../models/UserWebhook");
 const { DB_TYPE, withTransaction } = require("./db");
 const { buildSmsPayload, deliverWebhook } = require("./customerWebhook");
 const { emitToUser } = require("./realtimeEmitter");
+const { notifyAdminChange } = require("./adminRealtime");
 
 const pending = [];
 let sending = 0;
@@ -85,6 +86,9 @@ async function recordOrderSms(order, rawMessage, { complete = false, checkedAt }
   emitToUser(String(saved.user_id), "order", {
     orderId: saved.order_id, status: saved.status, otp: saved.otp, all_otps: saved.all_otps,
   });
+  // Admin analytics/revenue are database-backed; notify the live stream only
+  // after the OTP and status transaction has committed.
+  notifyAdminChange();
   queueWebhook(saved, message);
   return saved;
 }

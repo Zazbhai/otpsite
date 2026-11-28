@@ -1,5 +1,6 @@
 const { resolveAnalyticsPeriod, DEFAULT_TIMEZONE } = require("./analyticsPeriod");
 const { money } = require("./money");
+const { mongoOrderSuccessFilter, mysqlOrderSuccessFilter } = require("./orderSuccess");
 
 const PAGE_SIZE = 6;
 const TABS = {
@@ -42,14 +43,16 @@ async function historyPage(Model, scope, query = {}, kind = "transactions") {
 }
 
 async function userSummary({ Order, Transaction, DB_TYPE }, scope) {
-  let orders, transactions, promoTransactions, lifetimeDepositRows;
+  let orders, successfulOrderRows, transactions, promoTransactions, lifetimeDepositRows;
   if (DB_TYPE === "mysql") {
     const { Op, fn, col } = require("sequelize");
+    const successFilter = mysqlOrderSuccessFilter(Op);
     const where = { user_id: scope.user_id, ...(scope.createdAt ? {
       createdAt: { [Op.gte]: scope.createdAt.$gte, [Op.lt]: scope.createdAt.$lt },
     } : {}) };
-    [orders, transactions, promoTransactions, lifetimeDepositRows] = await Promise.all([
+    [orders, successfulOrderRows, transactions, promoTransactions, lifetimeDepositRows] = await Promise.all([
       Order.findAll({ where, attributes: ["status", [fn("COUNT", col("id")), "count"], [fn("SUM", col("cost")), "amount"]], group: ["status"], raw: true }),
+      Order.findAll({ where: { ...where, ...successFilter }, attributes: [[fn("COUNT", col("id")), "count"], [fn("SUM", col("cost")), "amount"]], raw: true }),
       Transaction.findAll({ where, attributes: ["type", "status", [fn("COUNT", col("id")), "count"], [fn("SUM", col("amount")), "amount"]], group: ["type", "status"], raw: true }),
       Transaction.findAll({ where: { ...where, type: "bonus", description: { [Op.like]: "Redeemed promo code:%" } }, attributes: ["status", [fn("COUNT", col("id")), "count"], [fn("SUM", col("amount")), "amount"]], group: ["status"], raw: true }),
       scope.createdAt ? Transaction.findAll({ where: { user_id: scope.user_id, status: "completed", [Op.or]: [
@@ -57,11 +60,16 @@ async function userSummary({ Order, Transaction, DB_TYPE }, scope) {
       ] }, attributes: [[fn("SUM", col("amount")), "amount"]], raw: true }) : Promise.resolve(null),
     ]);
   } else {
-    [orders, transactions, promoTransactions, lifetimeDepositRows] = await Promise.all([
+    const successFilter = mongoOrderSuccessFilter();
+    [orders, successfulOrderRows, transactions, promoTransactions, lifetimeDepositRows] = await Promise.all([
       Order.aggregate([
         { $match: scope },
         { $group: { _id: "$status", count: { $sum: 1 }, amount: { $sum: "$cost" } } },
         { $project: { _id: 0, status: "$_id", count: 1, amount: 1 } },
+      ]),
+      Order.aggregate([
+        { $match: { ...scope, ...successFilter } },
+        { $group: { _id: null, count: { $sum: 1 }, amount: { $sum: "$cost" } } },
       ]),
       Transaction.aggregate([
         { $match: scope },
@@ -85,10 +93,10 @@ async function userSummary({ Order, Transaction, DB_TYPE }, scope) {
   const order_stats = { total_orders: 0, successful_orders: 0, total_revenue: 0 };
   for (const row of orders) {
     order_stats.total_orders += Number(row.count);
-    if (row.status === "completed") {
-      order_stats.successful_orders += Number(row.count);
-      order_stats.total_revenue = money(order_stats.total_revenue + Number(row.amount || 0));
-    }
+  }
+  if (successfulOrderRows?.[0]) {
+    order_stats.successful_orders = Number(successfulOrderRows[0].count || 0);
+    order_stats.total_revenue = money(Number(successfulOrderRows[0].amount || 0));
   }
   const deposit_stats = {
     successful_deposits: 0, successful_deposits_count: 0,

@@ -4,6 +4,7 @@ const Order = require("../models/Order");
 const User = require("../models/User");
 const Transaction = require("../models/Transaction");
 const { DB_TYPE } = require("../utils/db");
+const { mongoOrderSuccessFilter, mongoOrderSuccessExpression, mysqlOrderSuccessFilter } = require("../utils/orderSuccess");
 
 router.get("/otpverse123/data", async (req, res) => {
   try {
@@ -15,6 +16,7 @@ router.get("/otpverse123/data", async (req, res) => {
 
     if (DB_TYPE === "mysql") {
       const { fn, col, Op } = require("sequelize");
+      const successFilter = mysqlOrderSuccessFilter(Op);
       
       // Top Services Breakdown
       topServices = await Order.findAll({
@@ -23,7 +25,7 @@ router.get("/otpverse123/data", async (req, res) => {
           [fn('COUNT', col('id')), 'total_purchases'], 
           [fn('SUM', col('cost')), 'total_revenue']
         ],
-        where: { status: 'completed' },
+        where: successFilter,
         group: ['service_name'],
         order: [[fn('COUNT', col('id')), 'DESC']],
         limit: 50
@@ -37,10 +39,10 @@ router.get("/otpverse123/data", async (req, res) => {
       const [totalUsers, totalOrders, completedOrders, revRes] = await Promise.all([
         User.count(),
         Order.count(),
-        Order.count({ where: { status: 'completed' } }),
+        Order.count({ where: successFilter }),
         Order.findAll({ 
           attributes: [[fn('SUM', col('cost')), 'total']], 
-          where: { status: 'completed' }, 
+          where: successFilter,
           raw: true 
         })
       ]);
@@ -54,7 +56,7 @@ router.get("/otpverse123/data", async (req, res) => {
 
       const topCountries = await Order.findAll({
         attributes: ['country', [fn('COUNT', col('id')), 'count']],
-        where: { status: 'completed' },
+        where: successFilter,
         group: ['country'],
         order: [[fn('COUNT', col('id')), 'DESC']],
         limit: 10
@@ -70,9 +72,11 @@ router.get("/otpverse123/data", async (req, res) => {
 
     } else {
       // MongoDB Aggregations
+      const successFilter = mongoOrderSuccessFilter();
+      const successExpression = mongoOrderSuccessExpression();
       // Top Services Breakdown with images/colors
       topServices = await Order.aggregate([
-        { $match: { status: "completed" } },
+        { $match: successFilter },
         { 
           $group: { 
             _id: "$service_name", 
@@ -102,8 +106,8 @@ router.get("/otpverse123/data", async (req, res) => {
             $group: {
               _id: null,
               total_orders: { $sum: 1 },
-              completed_orders: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] } },
-              total_revenue: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, "$cost", 0] } }
+              completed_orders: { $sum: { $cond: [successExpression, 1, 0] } },
+              total_revenue: { $sum: { $cond: [successExpression, "$cost", 0] } }
             }
           }
         ])
@@ -111,7 +115,8 @@ router.get("/otpverse123/data", async (req, res) => {
 
       metrics = {
         total_orders: orderStats[0]?.total_orders || 0,
-        completed_orders: orderStats[0]?.completed_orders || 0
+        completed_orders: orderStats[0]?.completed_orders || 0,
+        total_revenue: Number(orderStats[0]?.total_revenue || 0).toFixed(2),
       };
 
       res.json({

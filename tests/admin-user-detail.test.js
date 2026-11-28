@@ -100,12 +100,18 @@ for (const DB_TYPE of ["mongodb", "mysql"]) {
       aggregate: async pipeline => {
         queries.push(pipeline);
         if (pipeline.some(stage => stage.$match?.description)) return promoGroups;
+        if (groups === orderGroups && pipeline.some(stage => stage.$match?.$or?.some(branch => branch.otp || branch.all_otps))) {
+          return [{ count: 13, amount: 65.5 }];
+        }
         if (pipeline.some(stage => stage.$group?._id === null)) return [{ amount: 160 }];
         return groups;
       },
       findAll: async options => {
         queries.push(options);
         if (options.where?.description) return promoGroups;
+        if (groups === orderGroups && options.where?.[Op.or]?.some(branch => branch.otp || branch.all_otps)) {
+          return [{ count: "13", amount: "65.50" }];
+        }
         if (options.attributes?.length === 1) return [{ amount: "160" }];
         return groups;
       },
@@ -125,13 +131,13 @@ for (const DB_TYPE of ["mongodb", "mysql"]) {
     assert.equal(result.transaction_counts.purchases, 10);
     if (DB_TYPE === "mysql") {
       assert.deepEqual(queries[0].group, ["status"]);
-      assert.deepEqual(queries[1].group, ["type", "status"]);
+      assert.deepEqual(queries[2].group, ["type", "status"]);
       assert.equal(queries[0].where.user_id, userId);
       assert.equal(queries[0].where.createdAt[Op.gte], period.start);
       assert.equal(queries[0].where.createdAt[Op.lt], period.end);
     } else {
       assert.deepEqual(queries[0][0].$match, scope);
-      assert.deepEqual(queries[1][0].$match, scope);
+      assert.deepEqual(queries[2][0].$match, scope);
       assert.ok(queries.every(pipeline => pipeline.some(stage => stage.$group)));
     }
   });
@@ -240,7 +246,11 @@ test("admin detail and history routes expose six-row pages and grouped metrics w
       };
       return query;
     },
-    aggregate: async pipeline => pipeline.some(stage => stage.$group?._id === "$status") ? orderGroups : transactionGroups,
+    aggregate: async pipeline => {
+      if (pipeline.some(stage => stage.$group?._id === "$status")) return orderGroups;
+      if (pipeline.some(stage => stage.$match?.$or?.some(branch => branch.otp || branch.all_otps))) return [{ count: 13, amount: 65.5 }];
+      return transactionGroups;
+    },
   });
   const models = {
     User: { findById: () => ({ select: async () => ({ _id: userId, username: "test", toObject() { return { _id: userId, username: "test" }; } }) }) },

@@ -22,7 +22,7 @@ function load(file, dependencies, extra = {}) {
 async function fixture(t, dbType = "mongodb") {
   const serverConfig = { _id: "server-a", name: "Provider A", is_active: true, otp_webhook_enabled: true,
     otp_webhook_secret: "webhook-secret", api_key: "provider-api-key" };
-  const orders = [], notifications = [], callbacks = [], services = new Map();
+  const orders = [], notifications = [], adminNotifications = [], callbacks = [], services = new Map();
   const matches = (row, filter) => Object.entries(filter).every(([key, value]) => {
     if (key === "$or") return value.some(branch => matches(row, branch));
     if (key === "$and") return value.every(branch => matches(row, branch));
@@ -77,6 +77,7 @@ async function fixture(t, dbType = "mongodb") {
     "../models/UserWebhook": { findOne: async () => null },
     "./db": { DB_TYPE: dbType, withTransaction },
     "./customerWebhook": {}, "./realtimeEmitter": { emitToUser: (...args) => notifications.push(args) },
+    "./adminRealtime": { notifyAdminChange: () => adminNotifications.push(true) },
   });
   const queue = load("utils/providerWebhookQueue.js", {
     "../models/ProviderWebhookCallback": Callback, "../models/Order": Order, "../models/Server": Server,
@@ -124,7 +125,7 @@ async function fixture(t, dbType = "mongodb") {
     orders.push(row);
     return row;
   };
-  return { send, add, serverConfig, orders, callbacks, notifications, base, Order, queue, services, logs, maintenance: value => { maintenance = value; } };
+  return { send, add, serverConfig, orders, callbacks, notifications, adminNotifications, base, Order, queue, services, logs, maintenance: value => { maintenance = value; } };
 }
 
 for (const dbType of ["mysql", "mongodb"]) {
@@ -385,6 +386,19 @@ test("parallel callbacks for separate orders save each OTP to its matching activ
   assert.equal(second.otp, "222222");
   assert.deepEqual(Array.from(first.all_otps), ["111111"]);
   assert.deepEqual(Array.from(second.all_otps), ["222222"]);
+});
+
+test("a received OTP is durably attached to its matching order before admin revenue is invalidated", async t => {
+  const f = await fixture(t);
+  const first = f.add({ external_order_id: "activation-first", cost: 9 });
+  const second = f.add({ external_order_id: "activation-second", cost: 14 });
+  const result = await f.send({ external_order_id: second.external_order_id, otp: "002468" });
+  assert.equal(result.status, 200);
+  assert.equal(second.otp, "002468");
+  assert.deepEqual(Array.from(second.all_otps), ["002468"]);
+  assert.equal(second.status, "completed");
+  assert.equal(first.otp, "");
+  assert.equal(f.adminNotifications.length, 1);
 });
 
 test("provider webhook accepts concurrent bursts above 1,000 callbacks per minute", { timeout: 15000 }, async t => {

@@ -102,7 +102,8 @@ test("new SMS messages notify the order owner once and only after they are saved
       async deliverWebhook(url, key, payload) {
         assert.equal(url, "https://receiver.example/sms");
         assert.equal(key, "owner-key");
-        assert.equal(events.at(-1), "realtime");
+        assert.ok(events.includes("realtime"));
+        assert.ok(events.includes("admin"));
         deliveries.push(payload);
         return { ok: true, status: 204 };
       },
@@ -114,6 +115,10 @@ test("new SMS messages notify the order owner once and only after they are saved
         events.push("realtime");
       },
     },
+    "./adminRealtime": { notifyAdminChange() {
+      assert.equal(events.at(-1), "realtime");
+      events.push("admin");
+    } },
   };
   const moduleShim = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path, "utf8"), { module: moduleShim, require: name => modules[name], console });

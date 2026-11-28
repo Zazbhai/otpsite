@@ -159,7 +159,8 @@ function adminRouter(dbType, overrides = {}) {
   const models = {
     User: { countDocuments: async () => 20, aggregate: async () => [], findAll: async () => [] },
     Order: {
-      count: async options => options?.where?.status === 'completed' ? 7 : options?.where?.status === 'active' ? 3 : 12,
+      count: async options => options?.where?.status === 'completed' || Object.getOwnPropertySymbols(options?.where || {}).length ? 7 : options?.where?.status === 'active' ? 3 : 12,
+      countDocuments: async filter => filter?.$and || filter?.$or ? 7 : 12,
       aggregate: async pipeline => pipeline[0].$project?.normalizedStatus ? distribution : pipeline[0].$group?.orders ? [{ orders: 12, successful: 7, active: 3 }] : pipeline[0].$match?.createdAt ? [{ orders: 12, successful: 7, active: 3 }] : [],
       findAll: async options => options.group?.[0] === "status"
         ? distribution.map(row => ({ status: row._id, get: () => String(row.count) }))
@@ -177,6 +178,7 @@ function adminRouter(dbType, overrides = {}) {
     if (name === "../utils/analyticsPeriod") return { resolveAnalyticsPeriod: (query = {}) => query.range === "all"
       ? ({ key: "all", date: null, start: null, end: null, timezone: "Asia/Calcutta", label: "All time" })
       : ({ key: "today", date: "2026-11-23", start: new Date(0), end: new Date(86400000), timezone: "Asia/Calcutta", label: "Today" }) };
+    if (name === "../utils/orderSuccess") return require("../utils/orderSuccess");
     if (name === "../utils/adminRealtime") return { streamAdminChanges: (req, res) => res.json({ streamed: true }) };
     if (name === "../utils/orderRescheduler") return { rescheduleActiveOrdersForServer: async server => {
       const alternatives = [{ server_id: String(server.id || server._id) }, { server_name: server.name }];
@@ -192,6 +194,15 @@ function adminRouter(dbType, overrides = {}) {
   vm.runInNewContext(source("routes/admin.js"), { require: customRequire, module, __dirname: path.join(root, "routes"), console, process: { env: {} } });
   return { router: module.exports, authorized };
 }
+
+test("OTP-success filter includes active OTP orders and excludes orders with no persisted OTP", () => {
+  const sift = require("sift").default;
+  const { mongoOrderSuccessFilter } = require("../utils/orderSuccess");
+  const matches = sift(mongoOrderSuccessFilter());
+  assert.equal(matches({ status: "active", otp: "001234", all_otps: ["001234"] }), true);
+  assert.equal(matches({ status: "active", otp: "", all_otps: ["", null] }), false);
+  assert.equal(matches({ status: "completed", otp: "", all_otps: [] }), false);
+});
 
 for (const dbType of ["mysql", "mongodb"]) test(`${dbType}: admin can find orders by literal external ID with pagination and status filters`, async () => {
   const sift = require("sift").default;
@@ -399,6 +410,60 @@ for (const dbType of ["mongodb", "mysql"]) {
     assert.equal(result.period.label, "Today");
     assert.equal(result.period.successfulOrders, 7);
     assert.equal(result.period.revenue, 0);
+  });
+}
+
+for (const dbType of ["mongodb", "mysql"]) {
+  test(`${dbType}: OTP received on an active multi-OTP order appears in revenue and success metrics`, async () => {
+    const { Op } = require("sequelize");
+    const successQueries = [];
+    let Order;
+    if (dbType === "mysql") {
+      Order = {
+        count: async options => {
+          if (options?.where?.[Op.or]) { successQueries.push(options.where); return 1; }
+          return 1;
+        },
+        findAll: async options => {
+          if (options.where?.[Op.or]) {
+            successQueries.push(options.where);
+            if (options.group) return [{ service_name: "WhatsApp", get: field => field === "count" ? 1 : 12 }];
+            return [{ total: "12" }];
+          }
+          if (options.group?.[0] === "status") return [{ status: "active", get: () => 1 }];
+          return [];
+        },
+      };
+    } else {
+      const successFilter = filter => filter?.$or?.some(branch => branch.otp || branch.all_otps)
+        || filter?.$and?.some(branch => branch.$or?.some(candidate => candidate.otp || candidate.all_otps));
+      Order = {
+        countDocuments: async filter => { if (successFilter(filter)) { successQueries.push(filter); return 1; } return 1; },
+        aggregate: async pipeline => {
+          const match = pipeline[0]?.$match;
+          const otpRevenueQuery = match && successFilter(match);
+          if (pipeline[0]?.$project?.normalizedStatus) return [{ _id: "active", count: 1 }];
+          if (pipeline.some(stage => stage.$group?.orders)) return [{ orders: 1, active: 1 }];
+          if (otpRevenueQuery && pipeline.some(stage => stage.$group?.total)) return [{ total: 12, period: 12 }];
+          if (otpRevenueQuery && pipeline.some(stage => stage.$group?.revenue)) return [{ _id: "WhatsApp", count: 1, revenue: 12 }];
+          return [];
+        },
+      };
+    }
+    const { router } = adminRouter(dbType, { Order });
+    const handler = router.stack.find(layer => layer.route?.path === "/analytics").route.stack[0].handle;
+    let result;
+    await handler({ query: { range: "today" } }, {
+      json(data) { result = data; }, status() { return this; },
+    });
+    assert.equal(result.metrics.totalRevenue, 12);
+    assert.equal(result.period.revenue, 12);
+    assert.equal(result.metrics.successfulOrders, 1);
+    assert.equal(result.period.successfulOrders, 1);
+    assert.equal(result.metrics.activeOrders, 1);
+    assert.ok(successQueries.length > 0);
+    if (dbType === "mysql") assert.ok(successQueries.some(where => where[Op.or].some(branch => branch.otp || branch.all_otps)));
+    else assert.ok(successQueries.some(filter => filter.$or || filter.$and));
   });
 }
 
