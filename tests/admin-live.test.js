@@ -490,6 +490,8 @@ test("modified browser scripts and inline admin scripts parse", () => {
     }
   }
   const orderDetail = source("views/order-detail.html");
+  assert.ok(orderDetail.includes("modern-otp-received-at"));
+  assert.ok(orderDetail.includes("event?.message === m"));
   for (const match of orderDetail.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
     if (!/src\s*=|application\/ld\+json/.test(match[1])) new vm.Script(match[2], { filename: "order-detail.html" });
   }
