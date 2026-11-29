@@ -482,9 +482,34 @@ router.get("/users", async (req, res) => {
       .skip((page - 1) * limit)
       .limit(parseInt(limit))
       .lean();
+
+    // Count active orders only for the current page, in one grouped query.
+    // This keeps the admin list bounded instead of issuing one query per user.
+    const userIds = users.map(user => String(user._id || user.id)).filter(Boolean);
+    let activeOrderCounts = new Map();
+    if (userIds.length) {
+      let activeOrderRows;
+      if (DB_TYPE === "mysql") {
+        const { Op, fn, col } = require("sequelize");
+        activeOrderRows = await Order.findAll({
+          attributes: ["user_id", [fn("COUNT", col("id")), "active_orders"]],
+          where: { status: "active", user_id: { [Op.in]: userIds } },
+          group: ["user_id"], raw: true,
+        });
+      } else {
+        activeOrderRows = await Order.aggregate([
+          { $match: { status: "active", user_id: { $in: userIds } } },
+          { $group: { _id: "$user_id", active_orders: { $sum: 1 } } },
+        ]);
+      }
+      activeOrderCounts = new Map(activeOrderRows.map(row => [String(row.user_id ?? row._id), Number(row.active_orders || 0)]));
+    }
     
     // Ensure _id consistency
-    users.forEach(u => u._id = u._id?.toString() || u.id);
+    users.forEach(u => {
+      u._id = u._id?.toString() || u.id;
+      u.active_orders = activeOrderCounts.get(String(u._id)) || 0;
+    });
 
     res.json({ users, total, page: parseInt(page), pages: Math.ceil(total / limit) });
   } catch (err) { 

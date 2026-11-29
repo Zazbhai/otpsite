@@ -209,6 +209,40 @@ test("OTP-success filter includes active OTP orders and excludes orders with no 
 });
 
 for (const dbType of ["mongodb", "mysql"]) {
+  test(`${dbType}: admin users include each user's current active order count`, async () => {
+    const { Op } = require("sequelize");
+    const users = [
+      { _id: "u1", username: "alice", email: "alice@example.test" },
+      { _id: "u2", username: "bob", email: "bob@example.test" },
+    ];
+    let activeQuery;
+    const User = {
+      countDocuments: async () => users.length,
+      find: () => ({
+        select() { return this; }, sort() { return this; }, skip() { return this; }, limit() { return this; },
+        lean: async () => users.map(user => ({ ...user })),
+      }),
+    };
+    const Order = dbType === "mysql"
+      ? { findAll: async options => { activeQuery = options; return [{ user_id: "u1", active_orders: "3" }]; } }
+      : { aggregate: async pipeline => { activeQuery = pipeline; return [{ _id: "u1", active_orders: 3 }]; } };
+    const { router } = adminRouter(dbType, { User, Order });
+    const handler = router.stack.find(layer => layer.route?.path === "/users" && layer.route.methods.get).route.stack[0].handle;
+    let result;
+    await handler({ query: { page: 1, limit: 30 } }, { json(data) { result = data; }, status() { return this; } });
+    assert.deepEqual(result.users.map(user => user.active_orders), [3, 0]);
+    if (dbType === "mysql") {
+      assert.equal(activeQuery.where.status, "active");
+      assert.deepEqual([...activeQuery.where.user_id[Op.in]], ["u1", "u2"]);
+      assert.deepEqual(Array.from(activeQuery.group), ["user_id"]);
+    } else {
+      assert.equal(JSON.stringify(activeQuery[0].$match), JSON.stringify({ status: "active", user_id: { $in: ["u1", "u2"] } }));
+      assert.equal(JSON.stringify(activeQuery[1].$group), JSON.stringify({ _id: "$user_id", active_orders: { $sum: 1 } }));
+    }
+  });
+}
+
+for (const dbType of ["mongodb", "mysql"]) {
   test(`${dbType}: admin getNumber failures are paginated and return only safe fields`, async () => {
     const row = { action: "getNumber", server_id: "srv", server_name: "Provider", user_id: "u1", order_id: "ORD-1", service: "app", country: "22", failure_type: "timeout", message: "Provider request timed out", http_status: 408, attempts: 2, request_id: "req-1", createdAt: new Date() };
     let observed;
@@ -698,6 +732,13 @@ test("admin event route is behind admin authorization", () => {
   const authIndex = router.stack.findIndex(layer => layer.handle === authorized);
   const streamIndex = router.stack.findIndex(layer => layer.route?.path === "/events");
   assert.ok(authIndex >= 0 && streamIndex > authIndex);
+});
+
+test("admin users table displays the active order count returned by its list API", () => {
+  const html = source("views/admin/users.html");
+  assert.match(html, /<th>Active Orders<\/th>/);
+  assert.match(html, /data-label="Active Orders"[^\n]*u\.active_orders/);
+  assert.match(html, /colspan="7"/);
 });
 
 test("modified browser scripts and inline admin scripts parse", () => {

@@ -77,13 +77,14 @@
               <th>User Details</th>
               <th>Email</th>
               <th>Financials</th>
+              <th>Active Orders</th>
               <th>Status</th>
               <th>Joined</th>
               <th style="text-align:right">Actions</th>
             </tr>
           </thead>
           <tbody id="users-body">
-            <tr><td colspan="6" style="padding:0;text-align:center" id="users-loading-placeholder">Loading...</td></tr>
+            <tr><td colspan="7" style="padding:0;text-align:center" id="users-loading-placeholder">Loading...</td></tr>
           </tbody>
         </table>
       </div>
@@ -360,7 +361,7 @@
     if (!tbody) return;
 
     // Show skeleton while loading
-    if (!silent) tbody.innerHTML = `<tr><td colspan="6" style="padding:20px">${window.renderSkeleton ? renderSkeleton('list', 10) : 'Loading...'}</td></tr>`;
+    if (!silent) tbody.innerHTML = `<tr><td colspan="7" style="padding:20px">${window.renderSkeleton ? renderSkeleton('list', 10) : 'Loading...'}</td></tr>`;
     
     try {
       const data = await API.get(`/api/admin/users?${params}`);
@@ -390,6 +391,7 @@
               <span class="fin-spent">Total Spent: ${fmtMoney(u.total_spent || 0)}</span>
             </div>
           </td>
+          <td data-label="Active Orders"><span class="badge ${Number(u.active_orders) > 0 ? 'badge-active' : 'badge-secondary'}">${Number(u.active_orders || 0).toLocaleString()}</span></td>
           <td data-label="Status">${u.is_banned ? '<span class="badge badge-expired">Banned</span>' : '<span class="badge badge-active">Active</span>'}</td>
           <td data-label="Joined" class="text-xs text-muted">${fmtDateShort(u.createdAt)}</td>
           <td style="text-align:right" onclick="event.stopPropagation()">
@@ -399,13 +401,13 @@
               <button class="btn btn-secondary btn-sm" onclick="openEditById('${u._id}')">✏️ Edit</button>
             </div>
           </td>
-        </tr>`).join("") || `<tr><td colspan="6" style="text-align:center;padding:40px;color:var(--text-3)">No users found</td></tr>`;
+        </tr>`).join("") || `<tr><td colspan="7" style="text-align:center;padding:40px;color:var(--text-3)">No users found</td></tr>`;
       
       renderPagination("pagination", data.page, data.pages, "loadUsers");
     } catch (e) { 
       if (silent || request !== usersRequest) return;
       toast(e.message, "error"); 
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:40px;color:var(--danger)">Failed to load users</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:40px;color:var(--danger)">Failed to load users</td></tr>`;
     }
   }
 
