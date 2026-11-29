@@ -213,12 +213,18 @@ for (const dbType of ["mongodb", "mysql"]) {
     const ProviderApiFailure = dbType === "mysql"
       ? { count: async ({ where }) => { observed = where; return 1; }, findAll: async options => { observed = options.where; assert.equal(options.limit, 10); assert.equal(options.offset, 10); return [{ ...row, id: 1 }]; } }
       : { countDocuments: async filter => { observed = filter; return 1; }, find(filter) { observed = filter; const query = { select(value) { assert.match(value, /request_id/); return this; }, sort() { return this; }, skip(value) { assert.equal(value, 10); return this; }, limit(value) { assert.equal(value, 10); return this; }, lean: async () => [row] }; return query; } };
-    const { router } = adminRouter(dbType, { ProviderApiFailure });
+    const User = dbType === "mysql"
+      ? { findAll: async options => { assert.ok(Object.getOwnPropertySymbols(options.where.id).length); return [{ id: "u1", username: "alice", display_name: "Alice", email: "alice@example.test" }]; } }
+      : { find: filter => ({ select(fields) { assert.match(fields, /email/); return this; }, lean: async () => [{ _id: "u1", username: "alice", display_name: "Alice", email: "alice@example.test" }] }) };
+    const { router } = adminRouter(dbType, { ProviderApiFailure, User });
     const handler = router.stack.find(layer => layer.route?.path === "/api-failures").route.stack[0].handle;
     let result;
     await handler({ query: { page: "2", limit: "10", server_id: "srv", failure_type: "timeout", q: "ORD-1" } }, { json(value) { result = value; }, status(code) { assert.fail(`unexpected ${code}`); return this; } });
     assert.equal(result.total, 1);
     assert.equal(result.logs[0].failure_type, "timeout");
+    assert.equal(result.logs[0].action, "getNumber");
+    assert.equal(result.logs[0].user.username, "alice");
+    assert.equal(result.logs[0].user.email, "alice@example.test");
     assert.equal(observed.server_id, "srv");
     assert.equal(observed.failure_type, "timeout");
   });

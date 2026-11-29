@@ -60,7 +60,7 @@
         <h2 style="font-size:20px;margin:0">API getNumber Errors <span id="api-failure-total" class="text-muted text-sm"></span></h2>
         <button type="button" class="btn btn-secondary btn-sm" onclick="loadApiFailures()">Refresh errors</button>
       </div>
-      <div class="card" style="padding:0;overflow:hidden;margin-bottom:22px"><div class="poll-table-wrap"><table class="poll-table"><thead><tr><th>Time</th><th>Server</th><th>User / order</th><th>Failure</th><th>HTTP</th><th>Details</th></tr></thead><tbody id="api-failure-body"><tr><td colspan="6" style="text-align:center;padding:24px"><div class="spinner" style="margin:0 auto"></div></td></tr></tbody></table></div></div>
+      <div class="card" style="padding:0;overflow:hidden;margin-bottom:22px"><div class="poll-table-wrap"><table class="poll-table"><thead><tr><th>Time</th><th>API call</th><th>Server</th><th>User</th><th>Requested service</th><th>Order / request ID</th><th>Failure</th><th>HTTP</th><th>Details</th></tr></thead><tbody id="api-failure-body"><tr><td colspan="9" style="text-align:center;padding:24px"><div class="spinner" style="margin:0 auto"></div></td></tr></tbody></table></div></div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:18px">
         <h1 style="font-size:24px;margin:0">Provider Polling Failures <span id="poll-total" class="text-muted text-sm"></span></h1>
         <button type="button" class="btn btn-secondary btn-sm" onclick="loadPollingLogs()" title="Refresh logs">Refresh</button>
@@ -123,13 +123,16 @@
         document.getElementById("api-failure-total").textContent = `(${Number(data.total || 0).toLocaleString()})`;
         body.innerHTML = (data.logs || []).map(log => `<tr>
           <td data-label="Time" class="text-sm">${escapePollHtml(pollDate(log.createdAt))}</td>
+          <td data-label="API call"><span class="badge">API · ${escapePollHtml(log.action || "getNumber")}</span></td>
           <td data-label="Server">${escapePollHtml(log.server_name || "Unknown server")}</td>
-          <td data-label="User / order"><div class="poll-id">${escapePollHtml(log.user_id || "-")}</div><div class="poll-id text-muted">${escapePollHtml(log.order_id || "-")}</div></td>
+          <td data-label="User">${log.user_id ? `<a href="/admin/users/${encodeURIComponent(log.user_id)}">${escapePollHtml(log.user?.display_name || log.user?.username || "Account")}</a>` : "Unknown user"}<div class="poll-id text-muted">${escapePollHtml(log.user?.email || log.user_id || "-")}</div></td>
+          <td data-label="Requested service">${escapePollHtml(log.service || "-")}<div class="text-muted text-sm">Country: ${escapePollHtml(log.country || "-")}</div></td>
+          <td data-label="Order / request ID"><div class="poll-id">${escapePollHtml(log.order_id || "-")}</div><div class="poll-id text-muted">${escapePollHtml(log.request_id || "-")}</div></td>
           <td data-label="Failure"><span class="badge">${escapePollHtml(log.failure_type || "provider_error")}</span></td>
           <td data-label="HTTP">${log.http_status ? escapePollHtml(log.http_status) : "-"}</td>
           <td data-label="Details" class="poll-message">${escapePollHtml(log.message || "getNumber failed")}</td>
-        </tr>`).join("") || '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text-3)">No getNumber errors recorded</td></tr>';
-      } catch (error) { body.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--danger)">${escapePollHtml(error.message)}</td></tr>`; }
+        </tr>`).join("") || '<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--text-3)">No getNumber errors recorded</td></tr>';
+      } catch (error) { body.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:24px;color:var(--danger)">${escapePollHtml(error.message)}</td></tr>`; }
     };
     async function initPollingLogs() {
       if (!await requireAdmin()) return;

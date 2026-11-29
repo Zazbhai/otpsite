@@ -173,6 +173,20 @@ router.get("/api-failures", async (req, res) => {
         ProviderApiFailure.find(filter).select("action server_id server_name user_id order_id service country failure_type message http_status attempts request_id createdAt").sort({ createdAt: -1, _id: -1 }).skip(offset).limit(limit).lean(),
       ]);
     }
+    const userIds = [...new Set(logs.map(log => String(log.user_id || "")).filter(Boolean))];
+    let users = [];
+    if (userIds.length) {
+      if (DB_TYPE === "mysql") {
+        const { Op } = require("sequelize");
+        users = await User.findAll({ where: { id: { [Op.in]: userIds } }, attributes: ["id", "username", "display_name", "email"], raw: true });
+      } else if (typeof User.find === "function") {
+        users = await User.find({ _id: { $in: userIds } }).select("username display_name email").lean();
+      }
+    }
+    const userMap = new Map(users.map(user => [String(user._id || user.id), {
+      username: user.username || "", display_name: user.display_name || "", email: user.email || "",
+    }]));
+    logs = logs.map(log => ({ ...log, user: userMap.get(String(log.user_id || "")) || null }));
     return res.json({ logs, total, page, limit, pages: Math.ceil(total / limit) });
   } catch (error) {
     console.error("[Admin API failures] Query failed:", error.message);
