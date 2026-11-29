@@ -12,6 +12,34 @@ const { POLL_CONCURRENCY, pollingIntervalSeconds } = require("./pollingConfig");
 // orders remain due in the database for a later watcher tick; no queue grows.
 const SYNC_CONCURRENCY = POLL_CONCURRENCY;
 let runningSyncs = 0;
+// Server settings are shared by many active orders. Reading the same server
+// document once per order was the dominant database cost at high volume.
+const serverConfigCache = new Map();
+const SERVER_CACHE_TTL_MS = 1000;
+
+async function getServerForOrder(order) {
+  const key = String(order?.server_id || `name:${order?.server_name || ""}`);
+  const cached = serverConfigCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.promise;
+  const promise = (async () => {
+    let server = null;
+    if (order?.server_id && typeof Server.findById === "function") {
+      try { server = await Server.findById(order.server_id); } catch (_) {}
+    }
+    if (!server) server = await Server.findOne({ name: order?.server_name });
+    return server;
+  })();
+  serverConfigCache.set(key, { promise, expiresAt: Date.now() + SERVER_CACHE_TTL_MS });
+  return promise;
+}
+
+function clearServerConfigCache(server) {
+  const id = String(server?._id || server?.id || "");
+  const name = String(server?.name || "");
+  for (const key of serverConfigCache.keys()) {
+    if (key === id || key === `name:${name}`) serverConfigCache.delete(key);
+  }
+}
 
 function announce(order) {
   emitToUser(String(order.user_id), "order", {
@@ -89,11 +117,7 @@ async function syncOrder(orderIdOrDoc) {
     leaseTimer.unref?.();
     // Prefer the immutable server ID. Name is retained only for legacy orders
     // and can change in Admin without breaking status polling.
-    let server = null;
-    if (order.server_id && typeof Server.findById === "function") {
-      try { server = await Server.findById(order.server_id); } catch (_) {}
-    }
-    if (!server) server = await Server.findOne({ name: order.server_name });
+    const server = await getServerForOrder(order);
     interval = pollingIntervalSeconds(server?.check_interval, interval / 1000) * 1000;
     nextRunAt = new Date(now.getTime() + interval);
     const webhookOnly = isProviderWebhookEnabled(server);
@@ -121,7 +145,7 @@ async function syncOrder(orderIdOrDoc) {
       } catch (error) {
         response = { error: error?.message || "Provider polling failed", transient: true };
       }
-      if (response?.error) {
+      if (response?.error && !response.provider_backoff) {
         Promise.resolve().then(() => require("./providerPollLogger").logProviderPollFailure(order, server, response))
           .catch(() => {});
       }
@@ -213,4 +237,4 @@ async function syncOrder(orderIdOrDoc) {
   }
 }
 
-module.exports = { syncOrder };
+module.exports = { syncOrder, clearServerConfigCache };

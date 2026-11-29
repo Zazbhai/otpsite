@@ -22,6 +22,8 @@ const appendProviderLog = require("./batchedLog").createBatchedLog((batch, done)
 // Back off all polling for this provider briefly after a 429 response.
 const providerBackoff = new Map();
 const PROVIDER_BACKOFF_MS = 10_000;
+const providerUnavailableBackoff = new Map();
+const PROVIDER_UNAVAILABLE_BACKOFF_MS = 15_000;
 // Status checks run in the background. Bound only these calls so an
 // unresponsive provider cannot permanently consume every polling worker.
 const STATUS_REQUEST_TIMEOUT_MS = 30_000;
@@ -44,6 +46,22 @@ function markProviderBackoff(server) {
   const until = Date.now() + PROVIDER_BACKOFF_MS;
   providerBackoff.set(providerKey(server), until);
   return until;
+}
+
+function getProviderUnavailableBackoff(server) {
+  const until = providerUnavailableBackoff.get(providerKey(server)) || 0;
+  return until > Date.now() ? until : 0;
+}
+
+function markProviderUnavailable(server) {
+  const until = Date.now() + PROVIDER_UNAVAILABLE_BACKOFF_MS;
+  providerUnavailableBackoff.set(providerKey(server), until);
+  return until;
+}
+
+function isProviderUnavailableResponse(response) {
+  const body = response?.data?.text || response?.data?.error || JSON.stringify(response?.data || "");
+  return response?.status === 503 && /temporarily unavailable|active client database|service unavailable/i.test(String(body));
 }
 
 // Memory cache for speed, backed by file for persistence
@@ -237,6 +255,8 @@ async function checkStatus(server, api_order_id) {
   if (!server.api_check_status_url) return { error: "Server missing API Check url" };
   let backoffUntil = getProviderBackoff(server);
   if (backoffUntil) return { error: "Provider rate limited", rate_limited: true, retry_at: backoffUntil };
+  const unavailableUntil = getProviderUnavailableBackoff(server);
+  if (unavailableUntil) return { error: "Provider temporarily unavailable", transient: true, provider_backoff: true, retry_at: unavailableUntil, status: 503 };
   
   let url = buildUrl(server.api_check_status_url, { 
     api_key: server.api_key, 
@@ -257,6 +277,10 @@ async function checkStatus(server, api_order_id) {
     if (isRateLimitedResponse(response)) {
       const retryAt = markProviderBackoff(server);
       return { error: "Provider rate limited", rate_limited: true, retry_at: retryAt, status: response.status, attempts };
+    }
+    if (isProviderUnavailableResponse(response)) {
+      const retryAt = markProviderUnavailable(server);
+      return { error: "Provider temporarily unavailable", transient: true, retry_at: retryAt, status: response.status, attempts };
     }
     if (response.ok) break;
     const retryable = response.timed_out || response.status >= 500 || response.status === 408 || response.status === 425;

@@ -3,6 +3,7 @@ const { DB_TYPE } = require("./db");
 const { pollingIntervalSeconds } = require("./pollingConfig");
 
 async function rescheduleActiveOrdersForServer(server) {
+  require("./orderStatusManager").clearServerConfigCache(server);
   const now = new Date();
   const serverId = String(server?.id || server?._id || "").trim();
   const serverName = String(server?.name || "").trim();

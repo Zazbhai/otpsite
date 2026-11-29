@@ -502,6 +502,19 @@ test("watcher resolves a renamed provider through the saved server ID", async ()
   assert.equal(f.serverLookupCount || 0, 0);
 });
 
+test("simultaneous order polls share one server settings lookup", async () => {
+  const f = walletFixture();
+  const first = await f.models.Order.create({ _id: "cache-order-1", order_id: "cache-order-1", user_id: "u1",
+    server_name: "s", external_order_id: "cache-provider-1", status: "active", otp: "", all_otps: [], next_check_at: new Date(0) });
+  const second = await f.models.Order.create({ _id: "cache-order-2", order_id: "cache-order-2", user_id: "u1",
+    server_name: "s", external_order_id: "cache-provider-2", status: "active", otp: "", all_otps: [], next_check_at: new Date(0) });
+  let polls = 0;
+  const watcher = watcherFixture(f, async () => { polls++; return { status: "waiting" }; });
+  await Promise.all([watcher.syncOrder(first), watcher.syncOrder(second)]);
+  assert.equal(f.serverLookupCount, 1);
+  assert.equal(polls, 2);
+});
+
 for (const latency of [400, 1800]) test(`one-second server polling schedules from request start with ${latency}ms provider latency`, async () => {
   const f = walletFixture();
   let clock = Date.now(), calls = 0;
@@ -1478,6 +1491,22 @@ test("provider status polling stops retrying authentication failures and bounds 
     const timeout = await provider.checkStatus({ api_check_status_url: "https://provider.example/status" }, "id");
     assert.equal(timeout.transient, true);
     assert.equal(calls, 3);
+  } finally { global.fetch = originalFetch; }
+});
+
+test("provider 503 database-unavailable responses cool down polling for that server", async () => {
+  const provider = require("../utils/providerApi");
+  const originalFetch = global.fetch;
+  let calls = 0;
+  try {
+    global.fetch = async () => { calls++; return { status: 503, ok: false, text: async () => "The active client database is temporarily unavailable. Retry shortly." }; };
+    const server = { api_check_status_url: "https://provider.example/cooldown-503" };
+    const first = await provider.checkStatus(server, "id");
+    const second = await provider.checkStatus(server, "id");
+    assert.equal(first.retry_at > Date.now(), true);
+    assert.equal(second.retry_at > Date.now(), true);
+    assert.equal(second.provider_backoff, true);
+    assert.equal(calls, 1);
   } finally { global.fetch = originalFetch; }
 });
 
