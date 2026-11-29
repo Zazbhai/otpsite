@@ -180,7 +180,7 @@ async function getNumber(server, serviceCode, countryCode, { onProgress } = {}) 
        const retryAt = markProviderBackoff(server);
        return { error: "Provider rate limited", rate_limited: true, retry_at: retryAt, originalError: text };
     }
-    if (!response.ok) return { error: response.data.error || "Provider request failed" };
+    if (!response.ok) return { error: response.data.error || "Provider request failed", status: response.status, attempts: attempt + 1 };
     console.log(`[DEBUG] Provider Response [Attempt ${attempt}]:`, text);
 
     // Standard Text Format: ACCESS_NUMBER:123456:919876543210
@@ -188,8 +188,7 @@ async function getNumber(server, serviceCode, countryCode, { onProgress } = {}) 
        const parts = text.split(":");
        const api_order_id = parts[1];
        const phone = (parts[2] || "").replace(/\D/g, '');
-       if (!api_order_id || !phone) return { error: "Malformed provider response" };
-       
+       if (!api_order_id || !phone) return { error: "Malformed provider response", status: response.status, attempts: attempt + 1 };
        return { api_order_id, phone };
     }
     
@@ -197,7 +196,7 @@ async function getNumber(server, serviceCode, countryCode, { onProgress } = {}) 
     if (response.data.id && response.data.phone) {
        const api_order_id = response.data.id.toString();
        const phone = response.data.phone.toString().replace(/\D/g, '');
-       
+       if (!api_order_id || !phone) return { error: "Malformed provider response", status: response.status, attempts: attempt + 1 };
        return { api_order_id, phone };
     }
 
@@ -227,7 +226,7 @@ async function getNumber(server, serviceCode, countryCode, { onProgress } = {}) 
   }
 
   // Exhausted inventory/retries always has the stable public error contract.
-  return { error: "NO_NUMBERS", code: "NO_NUMBERS", originalError: lastError, url };
+  return { error: "NO_NUMBERS", code: "NO_NUMBERS", originalError: lastError, attempts: Math.max(1, attempt) };
 }
 
 // 2. Check Status

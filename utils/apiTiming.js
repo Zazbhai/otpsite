@@ -13,7 +13,7 @@ function trackGatewayTiming(req, res, next) {
       outcome, stage, duration_ms: Date.now() - started, stages_ms: timings(),
     }));
   };
-  req.apiTiming = { mark(name) {
+  req.apiTiming = { requestId, mark(name) {
     const now = Date.now();
     durations[stage] = (durations[stage] || 0) + now - stageStarted;
     stage = name; stageStarted = now;

@@ -17,6 +17,7 @@ const { emitToUser } = require("../utils/realtimeEmitter");
 const { rebuyCancelledOrder, cancelCompletedOrderForRebuy } = require("../utils/rebuy");
 const { providerOrderId } = require("../utils/providerOrderId");
 const { retryForOrder } = require("../utils/providerWebhookQueue");
+const { logProviderApiFailure } = require("../utils/providerApiFailureLogger");
 
 async function serverForOrder(order) {
   if (order?.server_id && typeof Server.findById === "function") {
@@ -59,11 +60,13 @@ async function findUserOrder(userId, id) {
 
 router.all("/", async (req, res) => {
   const mark = stage => req.apiTiming?.mark(stage);
+  let actionForFailureLog = "", userForFailureLog = null;
   try {
     mark("authenticate");
     const query = req.method === "POST" ? req.body : req.query;
     if (!query || typeof query !== "object" || Array.isArray(query)) return res.send("BAD_REQUEST");
     const { action } = query;
+    actionForFailureLog = action;
     const api_key = query.api_key || query.apikey;
 
     if (typeof api_key !== "string" || !api_key.trim()) return res.send("BAD_KEY");
@@ -72,6 +75,7 @@ router.all("/", async (req, res) => {
 
     const user = await User.findOne({ api_key });
     if (!user) return res.send("BAD_KEY");
+    userForFailureLog = user;
     if (user.is_banned) return res.send("USER_BANNED");
 
     switch (action) {
@@ -236,6 +240,8 @@ router.all("/", async (req, res) => {
             .catch(error => console.error("[Provider webhook queue] Retry failed:", error.code || error.name));
           return res.send(numberResponse(savedOrder));
         } catch (err) {
+          await logProviderApiFailure({ req, user, service: svc.name, country, server: serverConf,
+            orderId: reservedOrderId, result: providerRes?.error ? providerRes : null, error: err });
           if (balanceDeducted && !orderSaved) {
             mark("reverse_purchase");
             console.log(`[API/Order/Rollback] Rollback refunding user ${user._id} amount ${finalPrice}`);
@@ -425,6 +431,7 @@ router.all("/", async (req, res) => {
     }
 
   } catch (err) {
+    if (actionForFailureLog === "getNumber") await logProviderApiFailure({ req, user: userForFailureLog, error: err });
     console.error("API Gateway Error", err);
     return res.send("ERROR");
   }

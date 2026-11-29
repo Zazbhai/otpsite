@@ -831,6 +831,7 @@ function routesFixture(f, getNumber, rebuyCancelledOrder = async () => { throw n
     "../utils/wallet": f.wallet, "../utils/db": f.db,
     "../utils/rebuy": { rebuyCancelledOrder, cancelCompletedOrderForRebuy },
     "../utils/providerWebhookQueue": { retryForOrder: async () => 0 },
+    "../utils/providerApiFailureLogger": { logProviderApiFailure: async () => null },
     "../utils/providerOrderId": { providerOrderId: order => String(order?.provider_order_id || order?.external_order_id || "").trim() },
     "../utils/orderStatusManager": { syncOrder },
     "../models/User": f.models.User, "../models/Order": f.models.Order, "../models/Transaction": f.models.Transaction,

@@ -166,6 +166,7 @@ function adminRouter(dbType, overrides = {}) {
         ? distribution.map(row => ({ status: row._id, get: () => String(row.count) }))
         : [],
     },
+    ProviderApiFailure: {},
     Transaction: { aggregate: async () => [], findAll: async () => [] },
     ...overrides,
   };
@@ -206,6 +207,49 @@ test("OTP-success filter includes active OTP orders and excludes orders with no 
 });
 
 for (const dbType of ["mongodb", "mysql"]) {
+  test(`${dbType}: admin getNumber failures are paginated and return only safe fields`, async () => {
+    const row = { action: "getNumber", server_id: "srv", server_name: "Provider", user_id: "u1", order_id: "ORD-1", service: "app", country: "22", failure_type: "timeout", message: "Provider request timed out", http_status: 408, attempts: 2, request_id: "req-1", createdAt: new Date() };
+    let observed;
+    const ProviderApiFailure = dbType === "mysql"
+      ? { count: async ({ where }) => { observed = where; return 1; }, findAll: async options => { observed = options.where; assert.equal(options.limit, 10); assert.equal(options.offset, 10); return [{ ...row, id: 1 }]; } }
+      : { countDocuments: async filter => { observed = filter; return 1; }, find(filter) { observed = filter; const query = { select(value) { assert.match(value, /request_id/); return this; }, sort() { return this; }, skip(value) { assert.equal(value, 10); return this; }, limit(value) { assert.equal(value, 10); return this; }, lean: async () => [row] }; return query; } };
+    const { router } = adminRouter(dbType, { ProviderApiFailure });
+    const handler = router.stack.find(layer => layer.route?.path === "/api-failures").route.stack[0].handle;
+    let result;
+    await handler({ query: { page: "2", limit: "10", server_id: "srv", failure_type: "timeout", q: "ORD-1" } }, { json(value) { result = value; }, status(code) { assert.fail(`unexpected ${code}`); return this; } });
+    assert.equal(result.total, 1);
+    assert.equal(result.logs[0].failure_type, "timeout");
+    assert.equal(observed.server_id, "srv");
+    assert.equal(observed.failure_type, "timeout");
+  });
+
+  test(`${dbType}: polling health separates active, polling, in-flight and due orders`, async () => {
+    let countCall = 0;
+    const Order = dbType === "mysql"
+      ? { count: async ({ where }) => { countCall++; assert.ok(Object.getOwnPropertySymbols(where).length); return [200, 4, 12, 8][(countCall - 1) % 4]; } }
+      : { countDocuments: async filter => { countCall++; assert.ok(filter.$and?.length >= 2); return [200, 4, 12, 8][(countCall - 1) % 4]; } };
+    const Server = dbType === "mysql"
+      ? { findAll: async () => [{ id: "poll", name: "Polling server", check_interval: 5, otp_webhook_enabled: false, api_check_status_url: "https://provider/status" }, { id: "hook", name: "Webhook server", check_interval: 2, otp_webhook_enabled: true, api_check_status_url: "https://provider/status" }] }
+      : { find: () => ({ select() { return this; }, sort() { return this; }, lean: async () => [{ _id: "poll", name: "Polling server", check_interval: 5, otp_webhook_enabled: false, api_check_status_url: "https://provider/status" }, { _id: "hook", name: "Webhook server", check_interval: 2, otp_webhook_enabled: true, api_check_status_url: "https://provider/status" }] }) };
+    const { router } = adminRouter(dbType, { Order, Server });
+    const handler = router.stack.find(layer => layer.route?.path === "/polling-health").route.stack[0].handle;
+    let result;
+    await handler({}, { json(data) { result = data; }, status(code) { assert.fail(`unexpected ${code}`); } });
+    assert.equal(result.servers[0].active_orders, 200);
+    assert.equal(result.servers[0].polling_orders, 200);
+    assert.equal(result.servers[0].polling_now, 4);
+    assert.equal(result.servers[0].due_orders, 12);
+    assert.equal(result.servers[0].waiting_for_poll_slot, 8);
+    assert.equal(result.servers[0].poll_interval_seconds, 5);
+    assert.equal(result.servers[1].active_orders, 200);
+    assert.equal(result.servers[1].polling_enabled, false);
+    assert.equal(result.servers[1].polling_orders, 0);
+    assert.equal(result.servers[1].polling_now, 0);
+    assert.equal(result.totals.active_orders, 400);
+    assert.equal(result.totals.polling_orders, 200);
+    assert.equal(result.totals.waiting_for_poll_slot, 8);
+  });
+
   test(`${dbType}: admin polling logs apply server, date, failure type, order search and pagination filters`, async () => {
     const { Op } = require("sequelize");
     const observed = {};

@@ -10,6 +10,7 @@ const Service     = require("../models/Service");
 const Server      = require("../models/Server");
 const Transaction = require("../models/Transaction");
 const ProviderPollFailure = require("../models/ProviderPollFailure");
+const ProviderApiFailure = require("../models/ProviderApiFailure");
 const Setting     = require("../models/Setting");
 const Country     = require("../models/Country");
 const AdminBankAccount = require("../models/AdminBankAccount");
@@ -79,6 +80,103 @@ router.get("/polling-logs/servers", async (_req, res) => {
   } catch (error) {
     console.error("[Admin polling logs] Server filter failed:", error.message);
     return res.status(500).json({ error: "Could not load server filters" });
+  }
+});
+
+router.get("/polling-health", async (_req, res) => {
+  try {
+    const now = new Date();
+    const servers = DB_TYPE === "mysql"
+      ? await Server.findAll({ attributes: ["id", "name", "check_interval", "otp_webhook_enabled", "api_check_status_url"], order: [["name", "ASC"]], raw: true })
+      : await Server.find().select("name check_interval otp_webhook_enabled api_check_status_url").sort({ name: 1 }).lean();
+    const { Op } = DB_TYPE === "mysql" ? require("sequelize") : { Op: null };
+    const rows = await Promise.all(servers.map(async server => {
+      const id = String(server._id || server.id);
+      const scope = DB_TYPE === "mysql"
+        ? { [Op.or]: [{ server_id: id }, { server_id: "", server_name: server.name }] }
+        : { $or: [{ server_id: id }, { server_id: { $in: [null, ""] }, server_name: server.name }] };
+      const and = clauses => DB_TYPE === "mysql" ? { [Op.and]: clauses } : { $and: clauses };
+      const activeFilter = and([scope, { status: "active" }]);
+      const leaseActive = DB_TYPE === "mysql" ? { poll_lease_until: { [Op.gt]: now } } : { poll_lease_until: { $gt: now } };
+      const leaseAvailable = DB_TYPE === "mysql"
+        ? { [Op.or]: [{ poll_lease_until: null }, { poll_lease_until: { [Op.lte]: now } }] }
+        : { $or: [{ poll_lease_until: { $exists: false } }, { poll_lease_until: null }, { poll_lease_until: { $lte: now } }] };
+      const due = DB_TYPE === "mysql"
+        ? { [Op.or]: [{ next_check_at: null }, { next_check_at: { [Op.lte]: now } }] }
+        : { $or: [{ next_check_at: { $exists: false } }, { next_check_at: null }, { next_check_at: { $lte: now } }] };
+      const [activeOrders, pollingNow, dueOrders, waitingForSlot] = await Promise.all([
+        Order.countDocuments ? Order.countDocuments(activeFilter) : Order.count({ where: activeFilter }),
+        Order.countDocuments ? Order.countDocuments(and([scope, { status: "active" }, leaseActive])) : Order.count({ where: and([scope, { status: "active" }, leaseActive]) }),
+        Order.countDocuments ? Order.countDocuments(and([scope, { status: "active" }, due])) : Order.count({ where: and([scope, { status: "active" }, due]) }),
+        Order.countDocuments ? Order.countDocuments(and([scope, { status: "active" }, leaseAvailable, due])) : Order.count({ where: and([scope, { status: "active" }, leaseAvailable, due]) }),
+      ]);
+      const webhookOnly = isProviderWebhookEnabled(server);
+      const pollingConfigured = !webhookOnly && Boolean(server.api_check_status_url);
+      const interval = Math.max(1, Number(server.check_interval) || 3);
+      return {
+        server_id: id,
+        server_name: String(server.name || "Unnamed server"),
+        polling_enabled: pollingConfigured,
+        delivery_mode: webhookOnly ? "Webhook" : pollingConfigured ? "Polling" : "No status URL",
+        poll_interval_seconds: interval,
+        active_orders: Number(activeOrders) || 0,
+        polling_orders: pollingConfigured ? Number(activeOrders) || 0 : 0,
+        due_orders: pollingConfigured ? Number(dueOrders) || 0 : 0,
+        polling_now: pollingConfigured ? Number(pollingNow) || 0 : 0,
+        waiting_for_poll_slot: pollingConfigured ? Number(waitingForSlot) || 0 : 0,
+      };
+    }));
+    const totals = rows.reduce((sum, row) => {
+      for (const key of ["active_orders", "polling_orders", "due_orders", "polling_now", "waiting_for_poll_slot"]) sum[key] += row[key];
+      return sum;
+    }, { active_orders: 0, polling_orders: 0, due_orders: 0, polling_now: 0, waiting_for_poll_slot: 0 });
+    return res.json({ generated_at: now.toISOString(), totals, servers: rows });
+  } catch (error) {
+    console.error("[Admin polling health] Query failed:", error.message);
+    return res.status(500).json({ error: "Could not load polling health" });
+  }
+});
+
+router.get("/api-failures", async (req, res) => {
+  try {
+    const page = Number(req.query.page || 1), limit = Number(req.query.limit || 50);
+    if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) return res.status(400).json({ error: "Invalid pagination" });
+    const filter = { action: "getNumber" };
+    if (req.query.server_id) filter.server_id = String(req.query.server_id).slice(0, 255);
+    if (req.query.failure_type) {
+      const allowed = ["timeout", "rate_limited", "http_error", "no_numbers", "malformed_response", "provider_error"];
+      if (!allowed.includes(req.query.failure_type)) return res.status(400).json({ error: "Invalid failure type" });
+      filter.failure_type = req.query.failure_type;
+    }
+    if (req.query.q !== undefined) {
+      if (typeof req.query.q !== "string" || req.query.q.length > 255) return res.status(400).json({ error: "Invalid search" });
+      const q = req.query.q.trim();
+      if (q && DB_TYPE === "mysql") {
+        const { Op } = require("sequelize");
+        filter[Op.or] = ["user_id", "order_id", "service", "message"].map(field => ({ [field]: { [Op.like]: `%${q}%` } }));
+      } else if (q) {
+        const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        filter.$or = ["user_id", "order_id", "service", "message"].map(field => ({ [field]: { $regex: escaped, $options: "i" } }));
+      }
+    }
+    const offset = (page - 1) * limit;
+    let total, logs;
+    if (DB_TYPE === "mysql") {
+      [total, logs] = await Promise.all([
+        ProviderApiFailure.count({ where: filter }),
+        ProviderApiFailure.findAll({ where: filter, attributes: ["action", "server_id", "server_name", "user_id", "order_id", "service", "country", "failure_type", "message", "http_status", "attempts", "request_id", "createdAt"], order: [["createdAt", "DESC"], ["id", "DESC"]], limit, offset, raw: true }),
+      ]);
+      logs = logs.map(log => ({ ...log, _id: String(log.id) }));
+    } else {
+      [total, logs] = await Promise.all([
+        ProviderApiFailure.countDocuments(filter),
+        ProviderApiFailure.find(filter).select("action server_id server_name user_id order_id service country failure_type message http_status attempts request_id createdAt").sort({ createdAt: -1, _id: -1 }).skip(offset).limit(limit).lean(),
+      ]);
+    }
+    return res.json({ logs, total, page, limit, pages: Math.ceil(total / limit) });
+  } catch (error) {
+    console.error("[Admin API failures] Query failed:", error.message);
+    return res.status(500).json({ error: "Could not load API failures" });
   }
 });
 
