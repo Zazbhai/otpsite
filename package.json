@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
+    "db:migrate:polling": "node scripts/migrate-polling-diagnostics.js",
     "test": "node --test --test-force-exit tests/admin-live.test.js tests/admin-user-detail.test.js tests/analytics-period.test.js tests/api-performance.test.js tests/customer-webhook.test.js tests/mongo-transaction.test.js tests/provider-api-failures.test.js tests/provider-poll-logs.test.js tests/provider-webhook.test.js tests/rebuy.test.js tests/telegram-service-notifications.test.js tests/wallet.test.js",
     "wallet:audit": "node scripts/audit-wallet.js"
   },
