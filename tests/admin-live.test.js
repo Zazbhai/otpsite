@@ -178,7 +178,9 @@ function adminRouter(dbType, overrides = {}) {
     if (name === "../utils/db") return { DB_TYPE: dbType };
     if (name === "../utils/analyticsPeriod") return { resolveAnalyticsPeriod: (query = {}) => query.range === "all"
       ? ({ key: "all", date: null, start: null, end: null, timezone: "Asia/Calcutta", label: "All time" })
-      : ({ key: "today", date: "2026-11-23", start: new Date(0), end: new Date(86400000), timezone: "Asia/Calcutta", label: "Today" }) };
+      : query.range === "yesterday"
+        ? ({ key: "yesterday", date: "2026-11-22", start: new Date(-86400000), end: new Date(0), timezone: "Asia/Calcutta", label: "Yesterday" })
+        : ({ key: "today", date: "2026-11-23", start: new Date(0), end: new Date(86400000), timezone: "Asia/Calcutta", label: "Today" }) };
     if (name === "../utils/orderSuccess") return require("../utils/orderSuccess");
     if (name === "../utils/adminRealtime") return { streamAdminChanges: (req, res) => res.json({ streamed: true }) };
     if (name === "../utils/orderRescheduler") return { rescheduleActiveOrdersForServer: async server => {
@@ -553,9 +555,9 @@ for (const dbType of ["mongodb", "mysql"]) {
 }
 
 for (const dbType of ["mongodb", "mysql"]) {
-  test(`${dbType}: analytics returns today's top ten OTP buyers with user details`, async () => {
+  test(`${dbType}: analytics returns top ten OTP buyers for the selected period`, async () => {
     const { Op } = require("sequelize");
-    const todayStart = new Date(0), todayEnd = new Date(86400000);
+    const selectedStart = new Date(-86400000), selectedEnd = new Date(0);
     const buyers = Array.from({ length: 10 }, (_, index) => ({
       user_id: `user-${index + 1}`, username: `buyer${index + 1}`,
       display_name: `Buyer ${index + 1}`, email: `buyer${index + 1}@example.test`, otp_orders: 20 - index,
@@ -609,19 +611,30 @@ for (const dbType of ["mongodb", "mysql"]) {
     assert.equal(result.topOtpBuyers[0].email, "buyer1@example.test");
     if (dbType === "mysql") {
       assert.equal(topBuyerQuery.limit, 10);
-      assert.equal(topBuyerQuery.where.createdAt[Op.gte].getTime(), todayStart.getTime());
-      assert.equal(topBuyerQuery.where.createdAt[Op.lt].getTime(), todayEnd.getTime());
+      assert.equal(topBuyerQuery.where.createdAt[Op.gte].getTime(), selectedStart.getTime());
+      assert.equal(topBuyerQuery.where.createdAt[Op.lt].getTime(), selectedEnd.getTime());
       assert.ok(topBuyerQuery.where[Op.or], "only orders with a saved OTP count");
     } else {
       const match = topBuyerQuery[0].$match.$and;
-      assert.equal(match[1].createdAt.$gte.getTime(), todayStart.getTime());
-      assert.equal(match[1].createdAt.$lt.getTime(), todayEnd.getTime());
+      assert.equal(match[1].createdAt.$gte.getTime(), selectedStart.getTime());
+      assert.equal(match[1].createdAt.$lt.getTime(), selectedEnd.getTime());
       assert.equal(topBuyerQuery.find(stage => stage.$limit)?.$limit, 10);
       const lookup = topBuyerQuery.find(stage => stage.$lookup)?.$lookup;
       assert.equal(lookup.from, "users");
       assert.equal(lookup.let.orderUserId.$convert.input, "$_id");
       assert.equal(lookup.let.orderUserId.$convert.to, "objectId");
       assert.ok(lookup.pipeline.some(stage => stage.$match?.$expr?.$eq?.[0] === "$_id"), "join converts the string stored on orders to User._id");
+    }
+
+    await handler({ query: { range: "all" } }, {
+      json(data) { result = data; }, status() { return this; },
+    });
+    assert.equal(result.period.label, "All time");
+    if (dbType === "mysql") {
+      assert.equal(topBuyerQuery.where.createdAt, undefined);
+    } else {
+      assert.equal(topBuyerQuery[0].$match.createdAt, undefined);
+      assert.ok(topBuyerQuery[0].$match.$or, "all-time ranking keeps the saved-OTP filter without a date bound");
     }
   });
 }

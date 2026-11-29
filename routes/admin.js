@@ -286,9 +286,6 @@ router.get("/analytics", async (req, res) => {
     const period = resolveAnalyticsPeriod(req.query, now);
     const todayStart = period.start;
     const periodEnd = period.end;
-    const todayPeriod = resolveAnalyticsPeriod({ range: "today" }, now);
-    const todayStartForOtpBuyers = todayPeriod.start;
-    const todayEndForOtpBuyers = todayPeriod.end;
     const thirtyDaysAgo = new Date(now - 30 * 864e5);
     const fourteenDaysAgo = new Date(now - 14 * 864e5);
 
@@ -363,7 +360,7 @@ router.get("/analytics", async (req, res) => {
 
       const otpBuyerRows = await Order.findAll({
         attributes: ['user_id', [fn('COUNT', col('id')), 'otp_orders']],
-        where: { ...successfulOrderWhere, createdAt: { [Op.gte]: todayStartForOtpBuyers, [Op.lt]: todayEndForOtpBuyers } },
+        where: { ...successfulOrderWhere, ...(period.key === "all" ? {} : { createdAt: { [Op.gte]: todayStart, [Op.lt]: periodEnd } }) },
         group: ['user_id'], order: [[fn('COUNT', col('id')), 'DESC'], ['user_id', 'ASC']], limit: 10, raw: true,
       });
       const otpBuyerIds = otpBuyerRows.map(row => String(row.user_id)).filter(Boolean);
@@ -413,8 +410,11 @@ router.get("/analytics", async (req, res) => {
       graphs.dailyRevenue = await Order.aggregate([{ $match: { ...successfulOrderMatch, createdAt: { $gte: fourteenDaysAgo } } }, { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, total: { $sum: "$cost" } } }, { $sort: { _id: 1 } }]);
       graphs.userGrowth = await User.aggregate([{ $match: { createdAt: { $gte: fourteenDaysAgo } } }, { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, count: { $sum: 1 } } }, { $sort: { _id: 1 } }]);
       topServices = await Order.aggregate([{ $match: successfulOrderMatch }, { $group: { _id: "$service_name", count: { $sum: 1 }, revenue: { $sum: "$cost" } } }, { $sort: { count: -1 } }, { $limit: 6 }]);
+      const otpBuyerMatch = period.key === "all" ? successfulOrderMatch : {
+        $and: [successfulOrderMatch, { createdAt: { $gte: todayStart, $lt: periodEnd } }],
+      };
       topOtpBuyers = await Order.aggregate([
-        { $match: { $and: [successfulOrderMatch, { createdAt: { $gte: todayStartForOtpBuyers, $lt: todayEndForOtpBuyers } }] } },
+        { $match: otpBuyerMatch },
         { $group: { _id: "$user_id", otp_orders: { $sum: 1 } } },
         { $sort: { otp_orders: -1, _id: 1 } }, { $limit: 10 },
         // Order.user_id is stored as a string while User._id is an ObjectId.
