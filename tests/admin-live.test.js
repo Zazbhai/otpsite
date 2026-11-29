@@ -763,6 +763,8 @@ for (const dbType of ["mongodb", "mysql"]) {
     assert.equal(result.metrics.successfulOrders, 1);
     assert.equal(result.period.successfulOrders, 1);
     assert.equal(result.metrics.activeOrders, 1);
+    assert.equal(result.period.averageRevenuePerOrder, 12);
+    assert.ok(Math.abs(result.period.revenuePerMinute - (12 / 1440)) < 1e-12);
     assert.ok(successQueries.length > 0);
     if (dbType === "mysql") assert.ok(successQueries.some(where => where[Op.or].some(branch => branch.otp || branch.all_otps)));
     else assert.ok(successQueries.some(filter => filter.$or || filter.$and));

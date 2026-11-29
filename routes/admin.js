@@ -431,9 +431,34 @@ router.get("/analytics", async (req, res) => {
     const totalOrders = orderDistribution.reduce((sum, row) => sum + row.count, 0);
     const activeOrders = orderDistribution.find(row => row._id === "active")?.count ?? 0;
     const successfulOrders = Number(metrics.successfulOrders ?? orderDistribution.find(row => row._id === "completed")?.count ?? 0);
+    // Orders currently store the customer charge (`cost`), but not the
+    // provider's acquisition cost. Until that field exists, dashboard profit
+    // uses successful gross revenue and is labelled accordingly in the UI.
+    const selectedRevenue = Number(metrics.todayRevenue || 0);
+    const selectedSuccessfulOrders = Number(metrics.periodSuccessfulOrders || 0);
+    let periodMinutes = period.start
+      ? Math.max(1, (Math.min(now.getTime(), period.end.getTime()) - period.start.getTime()) / 60000)
+      : 1;
+    if (period.key === "all") {
+      // Avoid an expensive unbounded scan: createdAt is indexed and this is a
+      // single earliest-row lookup. Older test/database adapters may not expose
+      // findOne; the one-minute fallback keeps the response valid there.
+      try {
+        let first = null;
+        if (DB_TYPE === "mysql" && typeof Order.findOne === "function") {
+          first = await Order.findOne({ where: mysqlOrderSuccessFilter(require("sequelize").Op), attributes: ["createdAt"], order: [["createdAt", "ASC"]], raw: true });
+        } else if (DB_TYPE !== "mysql" && typeof Order.findOne === "function") {
+          first = await Order.findOne(mongoOrderSuccessFilter()).sort({ createdAt: 1 }).select("createdAt").lean();
+        }
+        const firstAt = first?.createdAt ? new Date(first.createdAt).getTime() : 0;
+        if (Number.isFinite(firstAt) && firstAt > 0) periodMinutes = Math.max(1, (now.getTime() - firstAt) / 60000);
+      } catch (_) {}
+    }
+    const averageRevenuePerOrder = selectedSuccessfulOrders > 0 ? selectedRevenue / selectedSuccessfulOrders : 0;
+    const revenuePerMinute = selectedRevenue / periodMinutes;
     res.json({
-      period: { ...period, orders: metrics.periodOrders || 0, successfulOrders: metrics.periodSuccessfulOrders || 0, activeOrders: metrics.periodActiveOrders || 0, revenue: metrics.todayRevenue || 0, deposits: metrics.todayDeposits || 0, users: metrics.periodUsers, successRate: (metrics.periodOrders || 0) ? (metrics.periodSuccessfulOrders || 0) / metrics.periodOrders : 0 },
-      metrics: { ...metrics, totalOrders, activeOrders, successfulOrders, successRate: totalOrders ? successfulOrders / totalOrders : 0 },
+      period: { ...period, orders: metrics.periodOrders || 0, successfulOrders: metrics.periodSuccessfulOrders || 0, activeOrders: metrics.periodActiveOrders || 0, revenue: selectedRevenue, deposits: metrics.todayDeposits || 0, users: metrics.periodUsers, averageRevenuePerOrder, revenuePerMinute, successRate: (metrics.periodOrders || 0) ? (metrics.periodSuccessfulOrders || 0) / metrics.periodOrders : 0 },
+      metrics: { ...metrics, totalOrders, activeOrders, successfulOrders, averageRevenuePerOrder, revenuePerMinute, successRate: totalOrders ? successfulOrders / totalOrders : 0 },
       graphs,
       topServices,
       topOtpBuyers,

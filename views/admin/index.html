@@ -322,19 +322,19 @@
     <!-- Primary Metrics -->
     <div class="grid-4">
       <div class="stat-card-pro stagger-1">
-        <div class="stat-icon">👥</div>
+        <div class="stat-icon">&#128101;</div>
         <div class="stat-label">Total Users</div>
         <div class="stat-value" id="s-users">—</div>
         <div class="stat-trend" style="color:var(--success)"><span id="s-users-period-label">Today</span>: <span id="s-users-today">0</span></div>
       </div>
       <div class="stat-card-pro stagger-2">
-        <div class="stat-icon">📈</div>
+        <div class="stat-icon">&#128200;</div>
         <div class="stat-label">Market Leader</div>
         <div class="stat-value" id="s-top-service" style="font-size:22px; color:var(--accent); white-space:nowrap; overflow:hidden; text-overflow:ellipsis">—</div>
         <div class="stat-trend" style="color:var(--accent)">Top Performer</div>
       </div>
       <div class="stat-card-pro stagger-3">
-        <div class="stat-icon">💰</div>
+        <div class="stat-icon">&#128176;</div>
         <div class="stat-label">Daily Revenue</div>
         <div class="stat-value" style="color:var(--success)" id="s-revenue">—</div>
         <div class="stat-trend" style="color:var(--success)">Deposits: <span id="s-deposits-today">0</span></div>
@@ -345,8 +345,19 @@
         <div class="stat-value" style="color:var(--success)" id="s-successful-orders" aria-live="polite">—</div>
         <div class="stat-trend">Success rate: <span id="s-success-rate">—</span></div>
       </div>
+      <div class="stat-card-pro stagger-1">
+        <div class="stat-icon">&#9889;</div>
+        <div class="stat-label">Revenue / Minute</div>
+        <div class="stat-value" style="color:var(--success)" id="s-profit-minute">—</div>
+        <div class="stat-trend">Average revenue rate for <span id="s-profit-period-label">Today</span></div>
+      </div>
+      <div class="stat-card-pro stagger-2">
+        <div class="stat-icon">&#128176;</div>
+        <div class="stat-label">Average Revenue / OTP Order</div>
+        <div class="stat-value" style="color:var(--accent)" id="s-average-profit">—</div>
+        <div class="stat-trend">Provider costs are not included</div>
+      </div>
     </div>
-
     <!-- Liability & Distribution -->
     <div class="grid-2" style="margin-bottom: 32px;">
       <div class="analytics-card">
@@ -441,6 +452,12 @@
       document.getElementById("s-users-today").textContent = "+" + data.period.users;
       document.getElementById("s-users-period-label").textContent = data.period.label;
       document.getElementById("s-revenue").textContent = fmtMoney(data.period.revenue);
+      document.getElementById("s-profit-minute").textContent = fmtMoney(data.period.revenuePerMinute);
+      document.getElementById("s-average-profit").textContent = fmtMoney(data.period.averageRevenuePerOrder);
+      document.getElementById("s-profit-period-label").textContent = data.period.label;
+      document.getElementById("s-profit-minute").title = "Customer charges divided by elapsed minutes in the selected period; provider costs are not tracked.";
+      document.getElementById("s-average-profit").title = "Customer charges per successful OTP order; provider costs are not tracked.";
+
       document.getElementById("s-deposits-today").textContent = fmtMoney(data.period.deposits);
       document.getElementById("s-success-rate").textContent = Math.round(data.period.successRate * 100) + "%";
       
