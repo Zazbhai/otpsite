@@ -30,6 +30,27 @@ async function ensureMysqlIndex(table, name, columns) {
   console.log(`Added ${table}.${name}`);
 }
 
+async function ensureMongoIndex(collection, name, fields) {
+  let existing;
+  try {
+    existing = await collection.indexes();
+  } catch (error) {
+    if (error.code !== 26 && error.codeName !== "NamespaceNotFound") throw error;
+    existing = [];
+  }
+  const expected = Object.entries(fields);
+  const sameKey = existing.find(index => {
+    const actual = Object.entries(index.key || {});
+    return actual.length === expected.length && actual.every(([field, direction], i) =>
+      expected[i][0] === field && expected[i][1] === direction);
+  });
+  if (sameKey) return;
+  const sameName = existing.find(index => index.name === name);
+  if (sameName) throw new Error(`MongoDB index ${name} exists with a different key pattern`);
+  await collection.createIndex(fields, { name });
+  console.log(`Added MongoDB ${name}`);
+}
+
 async function migrateMysql() {
   await sequelize.authenticate();
   const qi = sequelize.getQueryInterface();
@@ -39,6 +60,8 @@ async function migrateMysql() {
   await ensureMysqlColumn("Orders", "poll_lease_until", { type: DataTypes.DATE, allowNull: true });
   await ensureMysqlIndex("Orders", "idx_orders_due_queue", ["status", "next_check_at", "id"]);
   await ensureMysqlIndex("Orders", "idx_orders_server_provider", ["server_id", "provider_order_id"]);
+  await ensureMysqlIndex("Orders", "idx_orders_server_external", ["server_id", "external_order_id"]);
+  await ensureMysqlIndex("Orders", "idx_orders_poll_queue", ["status", "next_check_at", "poll_lease_until", "id"]);
 
   await sequelize.query(`CREATE TABLE IF NOT EXISTS \`ProviderPollFailures\` (
     \`id\` INT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -101,6 +124,9 @@ async function migrateMongo() {
       Order,
       Service: require("../models/Service"),
     },
+  });
+  await ensureMongoIndex(Order.collection, "idx_orders_poll_queue", {
+    status: 1, next_check_at: 1, poll_lease_until: 1, _id: 1,
   });
   // These diagnostic collections are new to this feature, so create their
   // TTL/query indexes directly without touching or dropping existing ones.

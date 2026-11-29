@@ -56,11 +56,15 @@ async function hasUniqueActiveProviderOrder(order, server) {
   const serverScope = serverId && order.server_id
     ? { server_id: serverId }
     : { server_name: String(order.server_name || server?.name || ""), server_id: { $in: [null, ""] } };
-  const rows = await Order.find({ $and: [
+  const activationField = order.provider_order_id ? "provider_order_id" : "external_order_id";
+  let rowsQuery = Order.find({ $and: [
     serverScope,
     { status: "active" },
-    { $or: [{ provider_order_id: providerId }, { external_order_id: providerId }] },
-  ] }).limit(2);
+    { [activationField]: providerId },
+  ] });
+  if (typeof rowsQuery.select === "function") rowsQuery = rowsQuery.select("_id");
+  if (typeof rowsQuery.limit === "function") rowsQuery = rowsQuery.limit(2);
+  const rows = typeof rowsQuery.lean === "function" ? await rowsQuery.lean() : await rowsQuery;
   if (rows.length !== 1) return false;
   return String(rows[0]._id || rows[0].id) === String(order._id || order.id);
 }

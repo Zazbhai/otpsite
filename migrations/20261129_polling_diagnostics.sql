@@ -47,3 +47,8 @@ CREATE TABLE IF NOT EXISTS `ProviderPollFailures` (
 -- If your existing Orders table predates polling leases, run the Node
 -- migration instead of manually applying ALTER TABLE statements. It checks
 -- each column and index first, so it can be safely rerun.
+
+-- The polling queue index is also created by the Node migration. Apply this
+-- statement only if the index does not already exist.
+CREATE INDEX `idx_orders_poll_queue`
+  ON `Orders` (`status`, `next_check_at`, `poll_lease_until`, `id`);

@@ -41,6 +41,8 @@ The command is safe to run repeatedly. It:
 
 - Adds missing `Orders.provider_order_id`, `server_id`, `next_check_at`, and `poll_lease_until` columns on MySQL.
 - Adds the due-order and provider-order indexes.
+- Adds the server/external-order index used to detect duplicate provider activations.
+- Adds the polling-queue index covering status, schedule, lease, and primary key.
 - Creates the `ProviderApiFailures` table and its indexes on MySQL.
 - Creates the `ProviderPollFailures` table and its indexes on MySQL.
 - Creates the required order, polling-failure, and API-failure indexes on MongoDB.

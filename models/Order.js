@@ -81,6 +81,7 @@ if (DB_TYPE === "mysql") {
       { fields: ['order_id'], unique: true },
       { fields: ['server_name', 'external_order_id'] },
       { fields: ['server_id', 'provider_order_id'] },
+      { name: "idx_orders_server_external", fields: ['server_id', 'external_order_id'] },
     ]
   });
 
@@ -131,6 +132,7 @@ if (DB_TYPE === "mysql") {
   orderSchema.index({ user_id: 1, createdAt: -1, _id: -1 });
   orderSchema.index({ status: 1, next_check_at: 1 });
   orderSchema.index({ status: 1, next_check_at: 1, _id: 1 }, { name: "idx_orders_due_queue" });
+  orderSchema.index({ server_id: 1, external_order_id: 1 }, { name: "idx_orders_server_external" });
   Order = mongoose.model("Order", orderSchema);
 }
 
