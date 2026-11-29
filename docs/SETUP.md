@@ -79,10 +79,10 @@ The process must be able to reach MongoDB/MySQL and the provider URLs. If MongoD
 
 ## Polling configuration
 
-`ORDER_POLL_CONCURRENCY` controls the maximum number of provider status requests per Node process. It defaults to 100 and accepts 1–256. Start lower on a small VPS, for example:
+`ORDER_POLL_CONCURRENCY` controls the maximum number of provider status requests per Node process. It defaults to 256 and accepts 1-512. A 12-core / 64-GB VPS can start at 256; reduce it if the provider or MongoDB saturates:
 
 ```dotenv
-ORDER_POLL_CONCURRENCY=40
+ORDER_POLL_CONCURRENCY=256
 ```
 
 `ORDER_SERVER_CACHE_TTL_MS` keeps provider server settings in process memory between polls to avoid repeated MongoDB lookups. It defaults to 15,000 ms and accepts 1,000–60,000 ms. Admin server saves invalidate the local cache immediately. For a single PM2 process, the default is suitable; with multiple processes, each process has its own cache.

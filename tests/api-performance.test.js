@@ -4,6 +4,21 @@ const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { spawnSync } = require("node:child_process");
+
+test("polling concurrency defaults high for I/O parallelism and caps unsafe values", () => {
+  const modulePath = path.join(__dirname, "..", "utils/pollingConfig.js");
+  const readConfig = value => {
+    const script = `process.env.ORDER_POLL_CONCURRENCY = ${JSON.stringify(value)}; console.log(require(${JSON.stringify(modulePath)}).POLL_CONCURRENCY)`;
+    const result = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return Number(result.stdout.trim());
+  };
+  assert.equal(readConfig(undefined), 256);
+  assert.equal(readConfig("512"), 512);
+  assert.equal(readConfig("900"), 512);
+  assert.equal(readConfig("0"), 256);
+});
 
 function load(file, dependencies = {}, extra = {}) {
   const module = { exports: {} };

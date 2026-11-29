@@ -553,6 +553,80 @@ for (const dbType of ["mongodb", "mysql"]) {
 }
 
 for (const dbType of ["mongodb", "mysql"]) {
+  test(`${dbType}: analytics returns today's top ten OTP buyers with user details`, async () => {
+    const { Op } = require("sequelize");
+    const todayStart = new Date(0), todayEnd = new Date(86400000);
+    const buyers = Array.from({ length: 10 }, (_, index) => ({
+      user_id: `user-${index + 1}`, username: `buyer${index + 1}`,
+      display_name: `Buyer ${index + 1}`, email: `buyer${index + 1}@example.test`, otp_orders: 20 - index,
+    }));
+    let result, topBuyerQuery;
+    const User = {
+      countDocuments: async () => 20,
+      aggregate: async () => [],
+      findAll: async options => {
+        if (options.where?.id) {
+          assert.deepEqual([...options.where.id[Op.in]], buyers.map(buyer => buyer.user_id));
+          return buyers.map(({ user_id, ...user }) => ({ id: user_id, ...user }));
+        }
+        return [];
+      },
+    };
+    const Order = dbType === "mysql" ? {
+      count: async options => options?.where?.status === "active" ? 3 : 7,
+      findAll: async options => {
+        if (options.group?.includes("user_id")) {
+          topBuyerQuery = options;
+          return buyers.map(buyer => ({ user_id: buyer.user_id, otp_orders: String(buyer.otp_orders) }));
+        }
+        if (options.group?.[0] === "status") return [];
+        return [];
+      },
+    } : {
+      countDocuments: async filter => filter?.$and || filter?.$or ? 7 : 12,
+      aggregate: async pipeline => {
+        if (pipeline.some(stage => stage.$group?.otp_orders)) {
+          topBuyerQuery = pipeline;
+          return buyers.map(buyer => ({ ...buyer }));
+        }
+        if (pipeline[0]?.$project?.normalizedStatus) return [{ _id: "completed", count: 7 }, { _id: "active", count: 3 }];
+        if (pipeline.some(stage => stage.$group?.orders)) return [{ orders: 12, active: 3 }];
+        return [];
+      },
+    };
+    const Transaction = dbType === "mysql"
+      ? { findAll: async () => [] }
+      : { aggregate: async () => [] };
+    const { router } = adminRouter(dbType, { Order, User, Transaction });
+    const handler = router.stack.find(layer => layer.route?.path === "/analytics").route.stack[0].handle;
+    await handler({ query: { range: "yesterday" } }, {
+      json(data) { result = data; }, status() { return this; },
+    });
+
+    assert.equal(result.topOtpBuyers.length, 10);
+    assert.deepEqual(result.topOtpBuyers.map(buyer => buyer.otp_orders), buyers.map(buyer => buyer.otp_orders));
+    assert.equal(result.topOtpBuyers[0].display_name, "Buyer 1");
+    assert.equal(result.topOtpBuyers[0].email, "buyer1@example.test");
+    if (dbType === "mysql") {
+      assert.equal(topBuyerQuery.limit, 10);
+      assert.equal(topBuyerQuery.where.createdAt[Op.gte].getTime(), todayStart.getTime());
+      assert.equal(topBuyerQuery.where.createdAt[Op.lt].getTime(), todayEnd.getTime());
+      assert.ok(topBuyerQuery.where[Op.or], "only orders with a saved OTP count");
+    } else {
+      const match = topBuyerQuery[0].$match.$and;
+      assert.equal(match[1].createdAt.$gte.getTime(), todayStart.getTime());
+      assert.equal(match[1].createdAt.$lt.getTime(), todayEnd.getTime());
+      assert.equal(topBuyerQuery.find(stage => stage.$limit)?.$limit, 10);
+      const lookup = topBuyerQuery.find(stage => stage.$lookup)?.$lookup;
+      assert.equal(lookup.from, "users");
+      assert.equal(lookup.let.orderUserId.$convert.input, "$_id");
+      assert.equal(lookup.let.orderUserId.$convert.to, "objectId");
+      assert.ok(lookup.pipeline.some(stage => stage.$match?.$expr?.$eq?.[0] === "$_id"), "join converts the string stored on orders to User._id");
+    }
+  });
+}
+
+for (const dbType of ["mongodb", "mysql"]) {
   test(`${dbType}: OTP received on an active multi-OTP order appears in revenue and success metrics`, async () => {
     const { Op } = require("sequelize");
     const successQueries = [];

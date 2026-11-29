@@ -286,6 +286,9 @@ router.get("/analytics", async (req, res) => {
     const period = resolveAnalyticsPeriod(req.query, now);
     const todayStart = period.start;
     const periodEnd = period.end;
+    const todayPeriod = resolveAnalyticsPeriod({ range: "today" }, now);
+    const todayStartForOtpBuyers = todayPeriod.start;
+    const todayEndForOtpBuyers = todayPeriod.end;
     const thirtyDaysAgo = new Date(now - 30 * 864e5);
     const fourteenDaysAgo = new Date(now - 14 * 864e5);
 
@@ -296,6 +299,7 @@ router.get("/analytics", async (req, res) => {
     let metrics = { totalUsers, periodUsers };
     let graphs = { dailyDeposits: [], dailyRevenue: [], userGrowth: [] };
     let topServices = [];
+    let topOtpBuyers = [];
     let orderDistribution = [];
 
     if (DB_TYPE === "mysql") {
@@ -357,6 +361,21 @@ router.get("/analytics", async (req, res) => {
         group: ['service_name'], order: [[fn('COUNT', col('id')), 'DESC']], limit: 6
       }).then(res => res.map(r => ({ _id: r.service_name, count: r.get('count'), revenue: r.get('revenue') })));
 
+      const otpBuyerRows = await Order.findAll({
+        attributes: ['user_id', [fn('COUNT', col('id')), 'otp_orders']],
+        where: { ...successfulOrderWhere, createdAt: { [Op.gte]: todayStartForOtpBuyers, [Op.lt]: todayEndForOtpBuyers } },
+        group: ['user_id'], order: [[fn('COUNT', col('id')), 'DESC'], ['user_id', 'ASC']], limit: 10, raw: true,
+      });
+      const otpBuyerIds = otpBuyerRows.map(row => String(row.user_id)).filter(Boolean);
+      const otpUsers = otpBuyerIds.length ? await User.findAll({
+        where: { id: { [Op.in]: otpBuyerIds } }, attributes: ['id', 'username', 'display_name', 'email'], raw: true,
+      }) : [];
+      const otpUserById = new Map(otpUsers.map(user => [String(user.id), user]));
+      topOtpBuyers = otpBuyerRows.map(row => {
+        const user = otpUserById.get(String(row.user_id)) || {};
+        return { user_id: String(row.user_id), username: user.username || "Unknown user", display_name: user.display_name || "", email: user.email || "", otp_orders: Number(row.otp_orders || 0) };
+      });
+
       const rawDist = await Order.findAll({ attributes: ['status', [fn('COUNT', col('id')), 'count']], group: ['status'] });
       const distMap = { active: 0, completed: 0, cancelled: 0 };
       rawDist.forEach(r => {
@@ -394,6 +413,18 @@ router.get("/analytics", async (req, res) => {
       graphs.dailyRevenue = await Order.aggregate([{ $match: { ...successfulOrderMatch, createdAt: { $gte: fourteenDaysAgo } } }, { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, total: { $sum: "$cost" } } }, { $sort: { _id: 1 } }]);
       graphs.userGrowth = await User.aggregate([{ $match: { createdAt: { $gte: fourteenDaysAgo } } }, { $group: { _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } }, count: { $sum: 1 } } }, { $sort: { _id: 1 } }]);
       topServices = await Order.aggregate([{ $match: successfulOrderMatch }, { $group: { _id: "$service_name", count: { $sum: 1 }, revenue: { $sum: "$cost" } } }, { $sort: { count: -1 } }, { $limit: 6 }]);
+      topOtpBuyers = await Order.aggregate([
+        { $match: { $and: [successfulOrderMatch, { createdAt: { $gte: todayStartForOtpBuyers, $lt: todayEndForOtpBuyers } }] } },
+        { $group: { _id: "$user_id", otp_orders: { $sum: 1 } } },
+        { $sort: { otp_orders: -1, _id: 1 } }, { $limit: 10 },
+        // Order.user_id is stored as a string while User._id is an ObjectId.
+        { $lookup: { from: "users", let: { orderUserId: { $convert: { input: "$_id", to: "objectId", onError: null, onNull: null } } }, pipeline: [
+          { $match: { $expr: { $eq: ["$_id", "$$orderUserId"] } } },
+          { $project: { username: 1, display_name: 1, email: 1 } },
+        ], as: "user" } },
+        { $unwind: { path: "$user", preserveNullAndEmptyArrays: true } },
+        { $project: { _id: 0, user_id: { $toString: "$_id" }, username: { $ifNull: ["$user.username", "Unknown user"] }, display_name: { $ifNull: ["$user.display_name", ""] }, email: { $ifNull: ["$user.email", ""] }, otp_orders: 1 } },
+      ]);
       orderDistribution = await Order.aggregate([{ $project: { normalizedStatus: { $cond: [{ $eq: ["$status", "expired"] }, "cancelled", "$status"] } } }, { $group: { _id: "$normalizedStatus", count: { $sum: 1 } } }]);
     }
 
@@ -405,6 +436,7 @@ router.get("/analytics", async (req, res) => {
       metrics: { ...metrics, totalOrders, activeOrders, successfulOrders, successRate: totalOrders ? successfulOrders / totalOrders : 0 },
       graphs,
       topServices,
+      topOtpBuyers,
       orderDistribution
     });
   } catch (err) { 

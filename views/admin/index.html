@@ -379,6 +379,17 @@
       </div>
     </div>
 
+    <div class="analytics-card" style="margin-bottom: 32px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div>
+          <h3 style="margin-bottom:4px">🏆 Today’s Top OTP Buyers</h3>
+          <p class="text-xs text-muted" style="margin:0">Users ranked by OTP-received orders today</p>
+        </div>
+        <span class="text-xs text-muted">Top 10</span>
+      </div>
+      <div id="top-otp-buyers" style="display:flex;flex-direction:column;gap:8px;margin-top:18px"></div>
+    </div>
+
     <div class="grid-2">
       <div class="analytics-card">
         <h3>📈 Growth & Trends</h3>
@@ -446,6 +457,7 @@
 
       renderChart(data.graphs.userGrowth);
       renderTopServices(data.topServices);
+      renderTopOtpBuyers(data.topOtpBuyers);
       renderPieChart(data.orderDistribution);
       
     } catch (e) {
@@ -461,6 +473,28 @@
     dateInput.style.display = value === "date" ? "block" : "none";
     if (value !== "date" || dashboardDate) loadStats();
   };
+
+  function renderTopOtpBuyers(rows) {
+    const el = document.getElementById("top-otp-buyers");
+    if (!el) return;
+    if (!rows?.length) {
+      el.innerHTML = '<div class="text-sm text-muted" style="padding:16px 0">No OTP orders received today.</div>';
+      return;
+    }
+    const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, character => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[character]);
+    el.innerHTML = rows.slice(0, 10).map((row, index) => {
+      const name = row.display_name || row.username || "Unknown user";
+      const account = row.username && row.username !== name ? `@${escapeHtml(row.username)}` : escapeHtml(row.email || "");
+      const otpOrders = Number(row.otp_orders || 0);
+      return `<div style="display:flex;align-items:center;gap:12px;padding:10px 12px;background:var(--surface-container-low);border-radius:10px">
+        <span style="width:24px;font-weight:800;color:var(--primary)">${index + 1}</span>
+        <div style="min-width:0;flex:1"><div style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeHtml(name)}</div><div class="text-xs text-muted">${account}</div></div>
+        <strong style="color:var(--success);white-space:nowrap">${otpOrders.toLocaleString()} OTP order${otpOrders === 1 ? "" : "s"}</strong>
+      </div>`;
+    }).join("");
+  }
   window.changeDashboardDate = function(value) {
     dashboardDate = value;
     if (value) loadStats();
