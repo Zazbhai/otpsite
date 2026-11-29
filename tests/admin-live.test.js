@@ -87,6 +87,48 @@ test("admin stream batches updates and removes closed subscribers", async () => 
   assert.equal(res.messages.length, 2);
 });
 
+test("admin changes reach SSE clients connected to another worker", async () => {
+  const watchers = [];
+  const sharedFs = {
+    mkdirSync() {},
+    watch(_directory, callback) {
+      const watcher = Object.assign(new EventEmitter(), { callback, unref() {}, close() {} });
+      watchers.push(watcher);
+      return watcher;
+    },
+    writeFile(file, _value, callback) {
+      const name = require("node:path").basename(file);
+      for (const watcher of watchers) watcher.callback("change", name);
+      callback?.(null);
+    },
+  };
+  const createWorker = () => {
+    const timers = clock();
+    const module = { exports: {} };
+    const customRequire = name => {
+      if (name === "node:fs") return sharedFs;
+      if (name === "node:os") return { tmpdir: () => "/tmp" };
+      return require(name);
+    };
+    vm.runInNewContext(source("utils/adminRealtime.js"), {
+      module, exports: module.exports, require: customRequire,
+      process: { cwd: () => "/srv/otpsite" }, ...timers,
+    });
+    const response = () => Object.assign(new EventEmitter(), {
+      statusCode: 200, destroyed: false, writableEnded: false, messages: [],
+      setHeader() {}, flushHeaders() {}, write(value) { this.messages.push(value); return true; },
+    });
+    return { ...module.exports, timers, response };
+  };
+  const first = createWorker(), second = createWorker();
+  const firstStream = first.response(), secondStream = second.response();
+  first.streamAdminChanges({}, firstStream);
+  second.streamAdminChanges({}, secondStream);
+  first.notifyAdminChange();
+  await first.timers.advance(250);
+  assert.ok(secondStream.messages.some(message => message.startsWith("event: change")));
+});
+
 test("successful website/API writes invalidate admin data; reads and failures do not", async () => {
   const s = server(), stream = s.response();
   s.streamAdminChanges({}, stream);

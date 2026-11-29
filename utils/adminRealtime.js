@@ -2,18 +2,62 @@
 // their existing authenticated APIs after a change has committed.
 const clients = new Set();
 let pending = null;
+let sharedSignal = null;
+let sharedWatcher = null;
+let signalWriteInFlight = false;
+
+// PM2/cluster workers keep separate SSE client sets. A small shared marker
+// lets a write handled by one worker wake dashboards connected to another.
+// It contains no request data or credentials.
+function setupSharedSignal() {
+  if (sharedWatcher || typeof require !== "function") return;
+  try {
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const path = require("node:path");
+    const crypto = require("node:crypto");
+    const dir = path.join(os.tmpdir(), "otpsite-admin-realtime");
+    fs.mkdirSync(dir, { recursive: true });
+    const key = crypto.createHash("sha1").update(process.cwd()).digest("hex").slice(0, 16);
+    sharedSignal = path.join(dir, `${key}.signal`);
+    sharedWatcher = fs.watch(dir, (_event, filename) => {
+      if (filename && String(filename) === path.basename(sharedSignal)) broadcastToClients();
+    });
+    sharedWatcher.unref?.();
+    sharedWatcher.on?.("error", () => { sharedWatcher?.close?.(); sharedWatcher = null; });
+  } catch {
+    sharedSignal = null;
+  }
+}
+
+function broadcastToClients() {
+  for (const res of clients) {
+    if (res.destroyed || res.writableEnded) {
+      clients.delete(res);
+      continue;
+    }
+    try { res.write("event: change\ndata: {}\n\n"); }
+    catch { clients.delete(res); }
+  }
+}
+
+setupSharedSignal();
 
 function notifyAdminChange() {
-  if (!clients.size || pending) return;
+  setupSharedSignal();
+  if (pending) return;
   pending = setTimeout(() => {
     pending = null;
-    for (const res of clients) {
-      if (res.destroyed || res.writableEnded) {
-        clients.delete(res);
-        continue;
+    broadcastToClients();
+    if (sharedSignal && typeof require === "function" && !signalWriteInFlight) {
+      signalWriteInFlight = true;
+      try {
+        require("node:fs").writeFile(sharedSignal, `${Date.now()}\n`, () => {
+          signalWriteInFlight = false;
+        });
+      } catch {
+        signalWriteInFlight = false;
       }
-      try { res.write("event: change\ndata: {}\n\n"); }
-      catch { clients.delete(res); }
     }
   }, 250);
   pending.unref?.();
