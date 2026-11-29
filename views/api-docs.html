@@ -477,6 +477,8 @@ getBalance();</pre>
                     <tbody>
                         <tr><td><code class="code-pill">ACCESS_CANCEL</code></td><td>Cancellation successful.</td></tr>
                         <tr><td><code class="code-pill">ACCESS_RETRY_GET</code></td><td>Waiting for next SMS.</td></tr>
+                        <tr><td><code class="code-pill">EARLY_CANCEL_WAIT</code></td><td>Cancellation is temporarily locked during the provider's two-minute post-purchase window. Retry after the activation becomes cancellable.</td></tr>
+                        <tr><td><code class="code-pill">EARLY_CANCEL_DENIED</code></td><td>The provider denied cancellation because the activation is still within its early-cancellation window.</td></tr>
                     </tbody>
                 </table>
             </div>

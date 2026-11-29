@@ -364,10 +364,9 @@ router.all("/", async (req, res) => {
                 return res.send("ACCESS_CANCEL");
               }
 
-              // Enforce min_cancel_at (allow cancel after 2 mins only)
-              if (order.min_cancel_at && Date.now() < new Date(order.min_cancel_at).getTime()) {
-                 return res.send(`BAD_STATUS`);
-              }
+              const { getEarlyCancel } = require("../utils/earlyCancel");
+              const earlyCancel = getEarlyCancel(order);
+              if (earlyCancel) return res.send(earlyCancel.code);
 
               const serverConf = await serverForOrder(order);
               if (!serverConf?.api_cancel_url || !providerOrderId(order)) return res.send("BAD_STATUS");
@@ -377,7 +376,7 @@ router.all("/", async (req, res) => {
                   await recordOrderSms(order, cancelled.otp, { complete: true });
                   return res.send("ACCESS_CANCEL");
                 }
-                if (!cancelled?.success) return res.send("BAD_STATUS");
+                if (!cancelled?.success) return res.send(cancelled?.code || cancelled?.early_cancel || "BAD_STATUS");
               }
               const result = await wallet.refundOrder(order._id, "cancelled", `API cancelled order ${order.order_id}`);
               if (result.refunded) {

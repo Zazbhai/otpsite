@@ -718,6 +718,11 @@ router.patch("/orders/:id", async (req, res) => {
       const candidate = await Order.findOne({ order_id: req.params.id });
       if (!candidate) return res.status(404).json({ error: "Order not found" });
       if (candidate.status === "active" && !wallet.hasOtp(candidate)) {
+        const { getEarlyCancel } = require("../utils/earlyCancel");
+        const earlyCancel = getEarlyCancel(candidate);
+        if (earlyCancel) {
+          return res.status(409).json({ error: "Cancellation is not available yet.", code: earlyCancel.code, retry_at: earlyCancel.retry_at, retry_after_seconds: earlyCancel.retry_after_seconds });
+        }
         let providerServer = null;
         if (candidate.server_id && typeof Server.findById === "function") {
           try { providerServer = await Server.findById(candidate.server_id); } catch (_) {}

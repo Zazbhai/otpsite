@@ -343,6 +343,12 @@ async function cancelOrder(server, api_order_id, { requireConfirmation = false, 
   logToProviderFile(`cancelOrder | ID=${api_order_id} | RESP=${response.data.text || JSON.stringify(response.data)}`);
   const text = String(response.data.text || "").trim();
   const normalizedText = text.toUpperCase();
+  const responseCode = String(response.data.code || response.data.error || response.data.message || "").trim().toUpperCase();
+  const earlyCancelCode = [normalizedText, responseCode].find(value =>
+    ["EARLY_CANCEL_DENIED", "EARLY_CANCEL_WAIT"].includes(value));
+  if (earlyCancelCode) {
+    return { success: false, code: earlyCancelCode, early_cancel: earlyCancelCode };
+  }
 
   if (!response.ok) return { success: false, error: "Provider cancellation failed" };
 

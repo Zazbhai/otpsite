@@ -21,6 +21,16 @@ function moduleFrom(file, dependencies, extra = {}) {
   return module.exports;
 }
 
+test("early-cancel guard waits until min_cancel_at and exempts OTP orders", () => {
+  const { getEarlyCancel } = require("../utils/earlyCancel");
+  const now = Date.now();
+  const waiting = getEarlyCancel({ min_cancel_at: new Date(now + 5000) }, now);
+  assert.equal(waiting.code, "EARLY_CANCEL_WAIT");
+  assert.equal(waiting.retry_after_seconds, 5);
+  assert.equal(getEarlyCancel({ min_cancel_at: new Date(now - 1) }, now), null);
+  assert.equal(getEarlyCancel({ min_cancel_at: new Date(now + 5000), otp: "123456" }, now), null);
+});
+
 // Real Sequelize instance.update/save code, with only the transport replaced.
 // The old shim returns an updated in-memory balance but sends no UPDATE for it.
 async function mysqlFixture() {
@@ -742,6 +752,25 @@ function adminOrderFixture(f, options = {}) {
 }
 
 for (const dbType of ["mysql", "mongodb"]) {
+  test(`${dbType}: admin early cancellation is rejected before provider confirmation`, async () => {
+    const f = walletFixture(dbType);
+    await f.wallet.reservePurchase({ userId: "u1", orderId: "admin-early", amount: 4, description: "test" });
+    await f.wallet.finalizePurchase({ order_id: "admin-early", user_id: "u1", cost: 4, server_name: "s",
+      external_order_id: "provider-admin-early", status: "active", otp: "", all_otps: [],
+      min_cancel_at: new Date(Date.now() + 120000) });
+    let providerCalls = 0;
+    const handler = adminOrderFixture(f, {
+      server: { api_cancel_url: "cancel" },
+      cancelOrder: async () => { providerCalls++; return { success: true }; },
+    });
+    const result = response();
+    await handler({ params: { id: "admin-early" }, body: { status: "cancelled" } }, result);
+    assert.equal(result.statusCode, 409);
+    assert.equal(result.body.code, "EARLY_CANCEL_WAIT");
+    assert.equal(providerCalls, 0);
+    assert.equal(f.tables.orders[0].status, "active");
+  });
+
   test(`${dbType}: fractional buy and simultaneous refunds restore exactly the debit once`, async () => {
     const f = walletFixture(dbType);
     f.tables.users[0].balance = 2.1234;
@@ -891,6 +920,55 @@ for (const dbType of ["mysql", "mongodb"]) test(`${dbType}: API cancellation ret
   assert.equal(f.tables.users[0].balance, 10);
   assert.equal(f.tables.transactions.filter(tx => tx.type === "refund").length, 1);
   assert.equal(f.balanceEvents.length, 2);
+});
+
+for (const dbType of ["mysql", "mongodb"]) test(`${dbType}: API early cancellation returns a retryable code without calling the provider`, async () => {
+  const f = walletFixture(dbType);
+  f.tables.users[0].api_key = "test-key";
+  await f.wallet.reservePurchase({ userId: "u1", orderId: "api-early", amount: 4, description: "test" });
+  const order = await f.wallet.finalizePurchase({ order_id: "api-early", user_id: "u1", cost: 4,
+    server_name: "s", external_order_id: "provider-early", status: "active", otp: "", all_otps: [],
+    min_cancel_at: new Date(Date.now() + 120000) });
+  const routes = routesFixture(f, async () => ({}));
+  routes.server.api_cancel_url = "https://provider.example/cancel";
+  let providerCalls = 0;
+  f.cancelOrder = async () => { providerCalls++; return { success: true }; };
+  const result = response();
+  await routes.gateway({ method: "GET", query: { api_key: "test-key", action: "setStatus", id: order.external_order_id, status: "8" } }, result);
+  assert.equal(result.body, "EARLY_CANCEL_WAIT");
+  assert.equal(providerCalls, 0);
+  assert.equal(f.tables.orders[0].status, "active");
+  assert.equal(f.tables.users[0].balance, 6);
+});
+
+for (const dbType of ["mysql", "mongodb"]) test(`${dbType}: website early cancellation returns retry details without calling the provider`, async () => {
+  const f = walletFixture(dbType);
+  await f.wallet.reservePurchase({ userId: "u1", orderId: "web-early", amount: 4, description: "test" });
+  await f.wallet.finalizePurchase({ order_id: "web-early", user_id: "u1", cost: 4,
+    server_name: "s", external_order_id: "provider-web-early", status: "active", otp: "", all_otps: [],
+    min_cancel_at: new Date(Date.now() + 120000) });
+  const routes = routesFixture(f, async () => ({}));
+  routes.server.api_cancel_url = "cancel";
+  let providerCalls = 0;
+  f.cancelOrder = async () => { providerCalls++; return { success: true }; };
+  const result = response();
+  await routes.cancel({ userId: "u1", params: { id: "web-early" } }, result);
+  assert.equal(result.statusCode, 409);
+  assert.equal(result.body.code, "EARLY_CANCEL_WAIT");
+  assert.ok(result.body.retry_after_seconds > 0);
+  assert.equal(providerCalls, 0);
+  assert.equal(f.tables.orders[0].status, "active");
+  assert.equal(f.tables.users[0].balance, 6);
+});
+
+test("provider cancellation preserves structured early-cancel responses", async () => {
+  const provider = moduleFrom("utils/providerApi.js", {}, {
+    fetch: async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ code: "EARLY_CANCEL_DENIED" }) }),
+  });
+  const result = await provider.cancelOrder({ api_cancel_url: "https://provider.example/cancel" }, "provider-early", { requireConfirmation: true });
+  assert.equal(result.success, false);
+  assert.equal(result.code, "EARLY_CANCEL_DENIED");
+  assert.equal(result.early_cancel, "EARLY_CANCEL_DENIED");
 });
 
 test("website purchase refuses insufficient balance before calling provider and records a successful debit", async () => {

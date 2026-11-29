@@ -767,9 +767,15 @@ router.post("/orders/:id/cancel", async (req, res) => {
       if (!order || order.status !== "active") return res.json({ success: true, order, refunded: false });
       const hasOtp = !!(order.otp || (order.all_otps && order.all_otps.length > 0));
 
-      // Cooldown check (only when no OTP received yet)
-      if (!hasOtp && order.min_cancel_at && Date.now() < new Date(order.min_cancel_at).getTime()) {
-        return res.status(400).json({ error: "Cancellation is currently locked. Please try again in a few minutes." });
+      const { getEarlyCancel } = require("../utils/earlyCancel");
+      const earlyCancel = getEarlyCancel(order);
+      if (earlyCancel) {
+        return res.status(409).json({
+          error: "Cancellation is not available yet. Please wait before cancelling this activation.",
+          code: earlyCancel.code,
+          retry_at: earlyCancel.retry_at,
+          retry_after_seconds: earlyCancel.retry_after_seconds,
+        });
       }
 
       // ── Step 2: OTP already received — lock out refund, leave order untouched ──
@@ -796,7 +802,14 @@ router.post("/orders/:id/cancel", async (req, res) => {
           const completed = await recordOrderSms(order, cancelled.otp, { complete: true });
           return res.json({ success: true, order: completed || await Order.findById(order._id), refunded: false });
         }
-        if (!cancelled?.success) throw new Error("PROVIDER_CANCEL_FAILED");
+        if (!cancelled?.success) {
+          if (cancelled?.code === "EARLY_CANCEL_DENIED" || cancelled?.code === "EARLY_CANCEL_WAIT") {
+            const error = new Error(cancelled.code);
+            error.retry_at = cancelled.retry_at;
+            throw error;
+          }
+          throw new Error("PROVIDER_CANCEL_FAILED");
+        }
       }
       const result = await wallet.refundOrder(order._id, "cancelled", `User cancelled order ${order.order_id} (no OTP)`);
       if (!result.refunded) return res.json({ success: true, ...result });
@@ -812,6 +825,9 @@ router.post("/orders/:id/cancel", async (req, res) => {
     if (err.message === "USER_NOT_FOUND") return res.status(500).json({ error: "User not found" });
     if (["PURCHASE_DEBIT_UNVERIFIED", "PURCHASE_LEDGER_MISSING", "ORDER_COST_MISMATCH"].includes(err.message)) return res.status(409).json({ error: "The original charge needs review before this order can be refunded. Please contact support." });
     if (err.message === "PROVIDER_CANCEL_FAILED") return res.status(409).json({ error: "Cancellation could not be confirmed. Try again shortly." });
+    if (err.message === "EARLY_CANCEL_DENIED" || err.message === "EARLY_CANCEL_WAIT") {
+      return res.status(409).json({ error: "Cancellation is not available yet. Please wait before cancelling this activation.", code: err.message, retry_at: err.retry_at });
+    }
     console.error("Cancel error:", err);
     res.status(500).json({ error: "Server error" });
   }
