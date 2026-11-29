@@ -56,7 +56,9 @@ function startWatcher() {
                   ]
               },
               // Project only fields needed for syncOrder to save memory
-              attributes: ['id'],
+              attributes: ['id', 'order_id', 'user_id', 'status', 'otp', 'all_otps', 'server_id', 'server_name',
+                'external_order_id', 'provider_order_id', 'multi_otp_enabled', 'expires_at', 'next_check_at',
+                'last_check_at', 'check_interval', 'verification_count', 'poll_lease_until'],
               order: [['next_check_at', 'ASC'], ['id', 'ASC']],
               limit: capacity,
           });
@@ -71,7 +73,7 @@ function startWatcher() {
                   { next_check_at: null },
                   { next_check_at: { $lte: now } }
               ]
-          }).select("_id").sort({ next_check_at: 1, _id: 1 }).limit(capacity);
+          }).select("_id order_id user_id status otp all_otps server_id server_name external_order_id provider_order_id multi_otp_enabled expires_at next_check_at last_check_at check_interval verification_count poll_lease_until").sort({ next_check_at: 1, _id: 1 }).limit(capacity);
       }
 
       if (dueOrders.length === 0) {

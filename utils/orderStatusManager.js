@@ -15,7 +15,9 @@ let runningSyncs = 0;
 // Server settings are shared by many active orders. Reading the same server
 // document once per order was the dominant database cost at high volume.
 const serverConfigCache = new Map();
-const SERVER_CACHE_TTL_MS = 1000;
+const configuredServerCacheTtl = Number(typeof process !== "undefined" ? process.env?.ORDER_SERVER_CACHE_TTL_MS : NaN);
+const SERVER_CACHE_TTL_MS = Number.isInteger(configuredServerCacheTtl) && configuredServerCacheTtl >= 1000
+  ? Math.min(configuredServerCacheTtl, 60000) : 15000;
 
 async function getServerForOrder(order) {
   const key = String(order?.server_id || `name:${order?.server_name || ""}`);
@@ -75,8 +77,12 @@ async function syncOrder(orderIdOrDoc) {
   runningSyncs++;
   let leaseTimer, renewingLease, ownedLease, ownedSchedule, nextRunAt;
   try {
-    // Supplied watcher/route documents may predate a concurrent cancellation.
-    let order = await Order.findById(id);
+    // The watcher already loaded a due-order document. Use it for scheduling
+    // and atomically claim the current row below, avoiding a redundant read
+    // for every status check. Callers that provide only an ID retain the safe
+    // database lookup fallback.
+    let order = orderIdOrDoc && typeof orderIdOrDoc === "object" && orderIdOrDoc.status === "active"
+      ? orderIdOrDoc : await Order.findById(id);
     if (!order || order.status !== "active") return order;
     const now = new Date();
     const expired = order.expires_at && new Date(order.expires_at) <= now;
@@ -100,7 +106,7 @@ async function syncOrder(orderIdOrDoc) {
         { $or: [{ poll_lease_until: null }, { poll_lease_until: { $lte: now } }] },
       ],
     }, { $set: { poll_lease_until: leaseUntil } }, { new: true });
-    if (!claimed) return Order.findById(id);
+    if (!claimed) return null;
     order = claimed;
     ownedSchedule = order.next_check_at || null;
     nextRunAt = new Date(now.getTime() + interval);
@@ -174,16 +180,18 @@ async function syncOrder(orderIdOrDoc) {
         ...(!response.error && response.status !== "waiting" && !response.otp?.trim()
           ? { $inc: { verification_count: 1 } } : {}),
       }, { new: true });
-      if (!order) return Order.findById(id);
+      if (!order) return null;
     } else {
       const checkedAt = new Date();
       nextRunAt = new Date(checkedAt.getTime() + interval);
       order = await Order.findOneAndUpdate({ _id: id, status: "active" }, {
         $set: { last_check_at: checkedAt },
       }, { new: true });
-      if (!order) return Order.findById(id);
+      if (!order) return null;
     }
-    order = await Order.findById(id);
+    // Expiring webhook-only orders skip the provider polling update above;
+    // refresh once there to observe any OTP delivered concurrently by webhook.
+    if (webhookOnly) order = await Order.findById(id);
     if (!order || order.status !== "active") return order;
     if (!order.multi_otp_enabled && order.otp) {
       const completed = await Order.findOneAndUpdate({ _id: id, status: "active", otp: order.otp }, {

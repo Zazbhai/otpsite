@@ -523,6 +523,10 @@ test("simultaneous order polls share one server settings lookup", async () => {
   await Promise.all([watcher.syncOrder(first), watcher.syncOrder(second)]);
   assert.equal(f.serverLookupCount, 1);
   assert.equal(polls, 2);
+  f.tables.orders[0].next_check_at = new Date(0);
+  await watcher.syncOrder(f.tables.orders[0]);
+  assert.equal(f.serverLookupCount, 1, "the server configuration is served from the in-process cache on later polls");
+  assert.equal(polls, 3);
 });
 
 for (const latency of [400, 1800]) test(`one-second server polling schedules from request start with ${latency}ms provider latency`, async () => {
@@ -1754,10 +1758,10 @@ test("failed background checks release their shared capacity", async () => {
   const findById = f.models.Order.findById;
   f.models.Order.findById = async () => { throw new Error("temporary database failure"); };
   const watcher = watcherFixture(f, async () => ({ status: "waiting" }));
-  const failures = await Promise.allSettled(Array.from({ length: 10 }, () => watcher.syncOrder(order)));
+  const failures = await Promise.allSettled(Array.from({ length: 10 }, () => watcher.syncOrder(order._id)));
   assert.equal(failures.filter(result => result.status === "rejected").length, 10);
   f.models.Order.findById = findById;
-  assert.equal((await watcher.syncOrder(order))._id, order._id);
+  assert.equal((await watcher.syncOrder(order._id))._id, order._id);
 });
 
 test("background watcher starts new work while one provider request remains pending", async () => {

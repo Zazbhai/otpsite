@@ -85,6 +85,8 @@ The process must be able to reach MongoDB/MySQL and the provider URLs. If MongoD
 ORDER_POLL_CONCURRENCY=40
 ```
 
+`ORDER_SERVER_CACHE_TTL_MS` keeps provider server settings in process memory between polls to avoid repeated MongoDB lookups. It defaults to 15,000 ms and accepts 1,000–60,000 ms. Admin server saves invalidate the local cache immediately. For a single PM2 process, the default is suitable; with multiple processes, each process has its own cache.
+
 Each server’s **Polling Interval (Sec)** controls its own order schedule. Servers set to **Provider webhook** do not call their Check Status URL. A provider response indicating its client database is temporarily unavailable triggers a short provider-wide cooldown so hundreds of active orders do not immediately retry together.
 
 ## Admin diagnostics
