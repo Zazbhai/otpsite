@@ -240,8 +240,8 @@ router.all("/", async (req, res) => {
             .catch(error => console.error("[Provider webhook queue] Retry failed:", error.code || error.name));
           return res.send(numberResponse(savedOrder));
         } catch (err) {
-          await logProviderApiFailure({ req, user, service: svc.name, country, server: serverConf,
-            orderId: reservedOrderId, result: providerRes?.error ? providerRes : null, error: err });
+          Promise.resolve(logProviderApiFailure({ req, user, service: svc.name, country, server: serverConf,
+            orderId: reservedOrderId, result: providerRes?.error ? providerRes : null, error: err })).catch(() => {});
           if (balanceDeducted && !orderSaved) {
             mark("reverse_purchase");
             console.log(`[API/Order/Rollback] Rollback refunding user ${user._id} amount ${finalPrice}`);
@@ -431,7 +431,7 @@ router.all("/", async (req, res) => {
     }
 
   } catch (err) {
-    if (actionForFailureLog === "getNumber") await logProviderApiFailure({ req, user: userForFailureLog, error: err });
+    if (actionForFailureLog === "getNumber") Promise.resolve(logProviderApiFailure({ req, user: userForFailureLog, error: err })).catch(() => {});
     console.error("API Gateway Error", err);
     return res.send("ERROR");
   }
