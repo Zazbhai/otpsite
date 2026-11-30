@@ -85,6 +85,23 @@ test("polling timings report recent cycle duration and expire old samples", () =
   assert.equal(metrics.getPollingMetrics({ _id: "new-id", name: "legacy" }, start + 1000).average_cycle_ms, 250);
 });
 
+test("provider poll coverage callback only fires for real HTTP requests, not cooldown or webhook short-circuits", async () => {
+  let requests = 0, observed = 0;
+  const provider = load("utils/providerApi.js", {
+    "./batchedLog": { createBatchedLog: () => () => {} },
+    "./pollingMetrics": { recordProviderRequest() {} },
+  }, {
+    __dirname: path.join(__dirname, "..", "utils"), setTimeout, clearTimeout, AbortSignal,
+    fetch: async () => { requests++; return { status: 429, ok: false, text: async () => "Too many requests" }; },
+  });
+  const server = { _id: "coverage-server", api_check_status_url: "https://provider.test/coverage?id=$id" };
+  await provider.checkStatus(server, "first", { onRequest() { observed++; } });
+  await provider.checkStatus(server, "second", { onRequest() { observed++; } });
+  await provider.checkStatus({ ...server, otp_webhook_enabled: true }, "third", { onRequest() { observed++; } });
+  assert.equal(requests, 1);
+  assert.equal(observed, 1);
+});
+
 test("concurrent API middleware requests share one settings read and invalidation rejects stale cache writes", async () => {
   const pending = [];
   const cache = load("utils/settingsCache.js", { "../models/Setting": { find: () => new Promise(resolve => pending.push(resolve)) } });

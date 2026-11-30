@@ -101,6 +101,18 @@ Each server’s **Polling Interval (Sec)** controls its own order schedule. Serv
 
 ## Admin diagnostics
 
+Polling Health also shows **Polled at least once** for currently active orders.
+This uses the durable `last_provider_poll_at` field, recorded only after an
+actual provider request finishes (including failed responses/timeouts).
+Cooldown short-circuits, webhook deliveries and scheduling-only passes do not
+count. Older orders remain unverified until a real poll runs after deployment;
+the migration deliberately does not infer coverage from `last_check_at`.
+**OK** means every active polling order in that server's coverage snapshot has
+this evidence; it does not mean every response succeeded or the interval is met.
+Webhook servers show N/A and empty servers do not receive an OK badge.
+MongoDB adds the field as orders are polled. Existing MySQL installations add
+the nullable column via startup or `npm run db:migrate:polling`.
+
 Open **Admin → Polling Logs**. The page contains:
 
 - Polling Health: active orders, polling orders, current in-flight polls, due orders, and waiting backlog per server.

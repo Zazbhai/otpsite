@@ -163,6 +163,7 @@ CREATE TABLE IF NOT EXISTS `Orders` (
   `rebuy_ignored_otps` TEXT NULL,
   `multi_otp_enabled` TINYINT(1)     NOT NULL DEFAULT 0,
   `last_check_at`     DATETIME                DEFAULT NULL,
+  `last_provider_poll_at` DATETIME            DEFAULT NULL,
   `next_check_at`     DATETIME                DEFAULT NULL,
   `poll_lease_until`  DATETIME                DEFAULT NULL,
   `service_image`     VARCHAR(500)   NOT NULL DEFAULT '',

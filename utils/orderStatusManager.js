@@ -151,11 +151,13 @@ async function syncOrder(orderIdOrDoc) {
       nextRunAt = new Date(now.getTime() + interval);
     } else if (providerOrderId(order) && server?.api_check_status_url) {
       const pollStartedAt = new Date();
+      let requested = false;
       try {
-        response = await providerApi.checkStatus(server, providerOrderId(order));
+        response = await providerApi.checkStatus(server, providerOrderId(order), { onRequest: () => { requested = true; } });
       } catch (error) {
         response = { error: error?.message || "Provider polling failed", transient: true };
       }
+      if (requested) bookkeeping.last_provider_poll_at = pollStartedAt;
       if (response?.error && !response.provider_backoff) {
         Promise.resolve().then(() => require("./providerPollLogger").logProviderPollFailure(order, server, response))
           .catch(() => {});
@@ -181,7 +183,7 @@ async function syncOrder(orderIdOrDoc) {
       // below still reload current state before making financial decisions.
       if (!expired && !hasOtp(order) && !response.otp?.trim() &&
           (response.error || response.status === "waiting")) {
-        bookkeeping = { last_check_at: pollStartedAt,
+        bookkeeping = { ...bookkeeping, last_check_at: pollStartedAt,
           ...(response.status === "waiting" ? { verification_count: 0 } : {}) };
         return Object.assign(order, bookkeeping);
       }

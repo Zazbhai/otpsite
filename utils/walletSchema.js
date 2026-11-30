@@ -59,6 +59,10 @@ async function ensurePollingLeaseSchema(sequelize) {
     "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Orders' AND COLUMN_NAME = 'poll_lease_until'",
     { type: QueryTypes.SELECT });
   if (!columns.length) await sequelize.query("ALTER TABLE `Orders` ADD COLUMN `poll_lease_until` DATETIME NULL");
+  const coverage = await sequelize.query(
+    "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Orders' AND COLUMN_NAME = 'last_provider_poll_at'",
+    { type: QueryTypes.SELECT });
+  if (!coverage.length) await sequelize.query("ALTER TABLE `Orders` ADD COLUMN `last_provider_poll_at` DATETIME NULL");
 }
 async function ensureOtpEventSchema(sequelize) {
   const { QueryTypes } = require("sequelize");

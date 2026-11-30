@@ -248,7 +248,7 @@ async function getNumber(server, serviceCode, countryCode, { onProgress } = {}) 
 }
 
 // 2. Check Status
-async function checkStatus(server, api_order_id) {
+async function checkStatus(server, api_order_id, { onRequest } = {}) {
   // Defense in depth: webhook servers never call Check Status URL, even if a
   // caller bypasses the background order synchronizer.
   if (isProviderWebhookEnabled(server)) return { status: "waiting", webhook_only: true };
@@ -273,6 +273,9 @@ async function checkStatus(server, api_order_id) {
     if (backoffUntil) return { error: "Provider rate limited", rate_limited: true, retry_at: backoffUntil };
     attempts = attempt + 1;
     const requestStartedAt = Date.now();
+    // Report a real transport attempt; webhook/cooldown short-circuits never
+    // count as a provider poll. Observability cannot change provider behavior.
+    try { onRequest?.(); } catch (_) {}
     response = await callProvider(url, server, "GET", undefined, { timeoutMs: remainingMs });
     require("./pollingMetrics").recordProviderRequest(server, Date.now() - requestStartedAt);
     logToProviderFile(`checkStatus | ATTEMPT=${attempt + 1} | HTTP=${response.status}`);

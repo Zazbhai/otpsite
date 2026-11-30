@@ -442,7 +442,10 @@ function watcherFixture(f, checkStatus, cancelOrder = async () => ({}), serverOp
       if (!current || current.status !== "active" || current.otp === otp || current.all_otps?.includes(otp)) return null;
       return f.models.Order.findOneAndUpdate({ _id: order._id, status: "active" }, { $set: { otp, all_otps: [...(current.all_otps || []), otp], refund_issued: true, ...(complete ? { status: "completed" } : {}) } });
     } },
-    "./providerApi": { checkStatus, cancelOrder },
+    "./providerApi": { checkStatus: async (server, id, options) => {
+      options?.onRequest?.();
+      return checkStatus(server, id);
+    }, cancelOrder },
     "./providerPollLogger": { logProviderPollFailure: async (...args) => f.pollFailures.push(args) },
     "./orderLocks": { acquireLock: () => true, releaseLock() {} },
   }, extra);
@@ -615,6 +618,7 @@ for (const result of [{ status: "waiting" }, { error: "timeout", transient: true
     assert.ok(writes[0][1].$set.poll_lease_until instanceof Date);
     assert.equal(writes[1][1].$set.poll_lease_until, null);
     assert.ok(writes[1][1].$set.last_check_at instanceof Date);
+    assert.ok(writes[1][1].$set.last_provider_poll_at instanceof Date);
     assert.ok(writes[1][1].$set.next_check_at instanceof Date);
     assert.equal(f.tables.orders[0].verification_count, result.error ? 2 : 0);
     assert.equal(f.tables.orders[0].otp, "");
