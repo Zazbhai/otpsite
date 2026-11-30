@@ -61,6 +61,7 @@ async function migrateMysql() {
   await ensureMysqlIndex("Orders", "idx_orders_due_queue", ["status", "next_check_at", "id"]);
   await ensureMysqlIndex("Orders", "idx_orders_server_provider", ["server_id", "provider_order_id"]);
   await ensureMysqlIndex("Orders", "idx_orders_server_external", ["server_id", "external_order_id"]);
+  await ensureMysqlIndex("Orders", "idx_orders_user_provider", ["user_id", "provider_order_id", "createdAt"]);
   await ensureMysqlIndex("Orders", "idx_orders_poll_queue", ["status", "next_check_at", "poll_lease_until", "id"]);
 
   await sequelize.query(`CREATE TABLE IF NOT EXISTS \`ProviderPollFailures\` (

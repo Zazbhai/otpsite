@@ -286,11 +286,11 @@ router.get("/services/names", async (req, res) => {
 });
 
 /* ─── ANALYTICS ────────────────────────────────────────────────── */
-router.get("/analytics", async (req, res) => {
-  try {
-    const now = new Date();
-    
-    const period = resolveAnalyticsPeriod(req.query, now);
+// Analytics scans historical orders. Live events must not start overlapping
+// scans for every admin tab while the same database is servicing OTP orders.
+const analyticsSnapshots = new Map();
+const pendingAnalytics = new Map();
+async function buildAnalyticsSnapshot(period, now) {
     const todayStart = period.start;
     const periodEnd = period.end;
     const thirtyDaysAgo = new Date(now - 30 * 864e5);
@@ -463,14 +463,35 @@ router.get("/analytics", async (req, res) => {
     }
     const averageRevenuePerOrder = selectedSuccessfulOrders > 0 ? selectedRevenue / selectedSuccessfulOrders : 0;
     const revenuePerMinute = selectedRevenue / periodMinutes;
-    res.json({
+    return {
       period: { ...period, orders: metrics.periodOrders || 0, successfulOrders: metrics.periodSuccessfulOrders || 0, activeOrders: metrics.periodActiveOrders || 0, revenue: selectedRevenue, deposits: metrics.todayDeposits || 0, users: metrics.periodUsers, averageRevenuePerOrder, revenuePerMinute, successRate: (metrics.periodOrders || 0) ? (metrics.periodSuccessfulOrders || 0) / metrics.periodOrders : 0 },
       metrics: { ...metrics, totalOrders, activeOrders, successfulOrders, averageRevenuePerOrder, revenuePerMinute, successRate: totalOrders ? successfulOrders / totalOrders : 0 },
       graphs,
       topServices,
       topOtpBuyers,
       orderDistribution
-    });
+    };
+}
+
+router.get("/analytics", async (req, res) => {
+  try {
+    const now = new Date();
+
+    const period = resolveAnalyticsPeriod(req.query, now);
+    const snapshotKey = JSON.stringify([period.key, period.start, period.end, period.timezone]);
+    const cached = analyticsSnapshots.get(snapshotKey);
+    if (cached && cached.expiresAt > now.getTime()) return res.json(cached.data);
+    if (pendingAnalytics.has(snapshotKey)) return res.json(await pendingAnalytics.get(snapshotKey));
+    const pending = buildAnalyticsSnapshot(period, now);
+    pendingAnalytics.set(snapshotKey, pending);
+    try {
+      const data = await pending;
+      if (analyticsSnapshots.size >= 32) analyticsSnapshots.delete(analyticsSnapshots.keys().next().value);
+      analyticsSnapshots.set(snapshotKey, { data, expiresAt: Date.now() + 10000 });
+      res.json(data);
+    } finally {
+      pendingAnalytics.delete(snapshotKey);
+    }
   } catch (err) { 
     console.error("Analytics Error:", err);
     if (/^Invalid analytics date$/.test(err.message)) return res.status(400).json({ error: err.message });

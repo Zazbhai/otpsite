@@ -15,6 +15,7 @@ function startWatcher() {
   let recoveryRunning = false;
   let refillTimer = null;
   let stopped = false;
+  let lastQueryStartedAt = 0;
   // Keep both a stable string key (for local de-duplication) and the native
   // database ID (ObjectId/number) used by the indexed exclusion query.
   const inFlight = new Map();
@@ -23,6 +24,7 @@ function startWatcher() {
   // Wake frequently, but only load orders whose indexed check time has arrived.
   async function pollDueOrders() {
     if (stopped || isRunning) return; // Prevent overlapping runs
+    if (Date.now() - lastQueryStartedAt < 100) { requestRefill(); return; }
     isRunning = true;
 
     try {
@@ -44,6 +46,7 @@ function startWatcher() {
       // requests. Refill while they run instead of loading an enormous batch.
       const capacity = Math.min(256, CONCURRENCY - inFlight.size);
       if (capacity <= 0) return;
+      lastQueryStartedAt = Date.now();
 
       // Optimization: Fetch ONLY active orders that are due for a check
       // This prevents loading thousands of orders into memory just to filter them
@@ -61,15 +64,15 @@ function startWatcher() {
                   ]
               },
               // Project only fields needed for syncOrder to save memory
-              attributes: ['id', 'order_id', 'user_id', 'status', 'otp', 'all_otps', 'server_id', 'server_name',
-                'external_order_id', 'provider_order_id', 'multi_otp_enabled', 'expires_at', 'next_check_at',
-                'last_check_at', 'check_interval', 'verification_count', 'poll_lease_until'],
+              attributes: ['id', 'status', 'server_id', 'server_name', 'expires_at', 'next_check_at',
+                'last_check_at', 'check_interval'],
+              raw: true,
               order: [['next_check_at', 'ASC'], ['id', 'ASC']],
               limit: capacity,
           });
       } else {
           // MongoDB logic
-          dueOrders = await Order.find({
+          const query = Order.find({
               status: "active",
               _id: { $nin: [...inFlight.values()] },
               $and: [{ $or: [{ poll_lease_until: null }, { poll_lease_until: { $lte: now } }] }],
@@ -78,7 +81,8 @@ function startWatcher() {
                   { next_check_at: null },
                   { next_check_at: { $lte: now } }
               ]
-          }).select("_id order_id user_id status otp all_otps server_id server_name external_order_id provider_order_id multi_otp_enabled expires_at next_check_at last_check_at check_interval verification_count poll_lease_until").sort({ next_check_at: 1, _id: 1 }).limit(capacity);
+          }).select("_id status server_id server_name expires_at next_check_at last_check_at check_interval").sort({ next_check_at: 1, _id: 1 }).limit(capacity);
+          dueOrders = typeof query.lean === "function" ? await query.lean() : await query;
       }
 
       if (dueOrders.length === 0) {
@@ -103,7 +107,7 @@ function startWatcher() {
             requestRefill();
           });
       }
-      if (inFlight.size < CONCURRENCY) requestRefill();
+      if (dueOrders.length === capacity && inFlight.size < CONCURRENCY) requestRefill();
     } catch (err) {
       console.error("[Order Monitor] Global loop error:", err.message);
     } finally {
@@ -114,11 +118,12 @@ function startWatcher() {
   function requestRefill() {
     if (stopped || refillTimer) return;
     // Coalesce completions into one database query, rather than doing a query
-    // per order or leaving free slots idle until the 250ms periodic tick.
+    // per order. Bound refill queries to ten per second, including timer ticks,
+    // so high concurrency cannot turn completions into a database query storm.
     refillTimer = setTimeout(() => {
       refillTimer = null;
       void pollDueOrders();
-    }, 25);
+    }, Math.max(25, 100 - (Date.now() - lastQueryStartedAt)));
     refillTimer.unref?.();
   }
   const intervalTimer = setInterval(pollDueOrders, WATCH_INTERVAL_MS);

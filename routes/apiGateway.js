@@ -34,14 +34,18 @@ function numberResponse(order) {
   return `ACCESS_NUMBER:${order.provider_order_id || order.external_order_id || order.order_id}:${String(order.phone).replace(/\D/g, "")}`;
 }
 
-async function findUserOrdersByIds(userId, ids) {
+async function findUserOrdersByIds(userId, ids, { statusOnly = false } = {}) {
   const requestedIds = [...new Set(ids.map(id => String(id).trim()).filter(Boolean))];
   if (!requestedIds.length) return new Map();
-  const orders = await Order.find({
+  let lookup = Order.find({
     user_id: String(userId),
     $or: [{ order_id: { $in: requestedIds } }, { external_order_id: { $in: requestedIds } },
       { provider_order_id: { $in: requestedIds } }],
   }).sort({ createdAt: -1, _id: -1 });
+  if (statusOnly && typeof lookup.select === "function") {
+    lookup = lookup.select("order_id external_order_id provider_order_id status otp all_otps");
+  }
+  const orders = await (statusOnly && typeof lookup.lean === "function" ? lookup.lean() : lookup);
   const result = new Map();
   for (const id of requestedIds) {
     const matching = orders.filter(order => order.order_id === id || order.external_order_id === id || order.provider_order_id === id);
@@ -54,8 +58,8 @@ async function findUserOrdersByIds(userId, ids) {
   return result;
 }
 
-async function findUserOrder(userId, id) {
-  return (await findUserOrdersByIds(userId, [id])).get(String(id).trim()) || null;
+async function findUserOrder(userId, id, options) {
+  return (await findUserOrdersByIds(userId, [id], options)).get(String(id).trim()) || null;
 }
 
 router.all("/", async (req, res) => {
@@ -266,7 +270,7 @@ router.all("/", async (req, res) => {
         const { id } = query;
         if (!id) return res.send("BAD_REQUEST");
 
-        let order = await findUserOrder(user._id, id);
+        let order = await findUserOrder(user._id, id, { statusOnly: true });
         if (!order) return res.send("NO_ACTIVATION");
         const getPublicStatus = current => {
           const history = wallet.otpHistory(current);
@@ -317,7 +321,7 @@ router.all("/", async (req, res) => {
         const { id } = query;
         if (!id) return res.send("BAD_REQUEST");
         const ids = id.split(",").map(i => i.trim());
-        const orders = await findUserOrdersByIds(user._id, ids);
+        const orders = await findUserOrdersByIds(user._id, ids, { statusOnly: true });
         const result = {};
         for (const id of ids) {
            const order = orders.get(id);

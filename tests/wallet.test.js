@@ -21,6 +21,17 @@ function moduleFrom(file, dependencies, extra = {}) {
   return module.exports;
 }
 
+function watcherClock() {
+  let now = Date.now();
+  return {
+    Date: class extends Date {
+      constructor(...args) { super(...(args.length ? args : [now])); }
+      static now() { return now; }
+    },
+    advance(ms) { now += ms; },
+  };
+}
+
 test("early-cancel guard waits until min_cancel_at and exempts OTP orders", () => {
   const { getEarlyCancel } = require("../utils/earlyCancel");
   const now = Date.now();
@@ -465,7 +476,10 @@ test("parallel status responses save OTPs to their own orders even when complete
     status: "active", otp: "", all_otps: [], next_check_at: new Date(0),
   }));
   const watcher = watcherFixture(f, async (_server, providerId) => new Promise(resolve => pending.set(providerId, resolve)));
-  const running = orders.map(order => watcher.syncOrder(order));
+  const running = orders.map(order => watcher.syncOrder({
+    _id: order._id, status: order.status, server_id: order.server_id, server_name: order.server_name,
+    next_check_at: order.next_check_at,
+  }));
   await new Promise(setImmediate);
   assert.equal(pending.size, 40);
   for (let i = 39; i >= 0; i--) pending.get(`activation-${i}`)({ status: "completed", otp: `otp-${i}` });
@@ -589,6 +603,26 @@ test("provider backoff overrides a short configured polling interval", async () 
   assert.equal(f.tables.orders[0].next_check_at.getTime(), retryAt);
 });
 
+for (const result of [{ status: "waiting" }, { error: "timeout", transient: true }]) {
+  test(`ordinary ${result.status || "failed"} checks combine bookkeeping and lease release in two writes`, async () => {
+    const f = walletFixture("mongodb");
+    const order = await f.models.Order.create({ _id: "lean-poll", status: "active", server_name: "s",
+      external_order_id: "provider-lean", otp: "", all_otps: [], next_check_at: new Date(0), verification_count: 2 });
+    const writes = [], update = f.models.Order.findOneAndUpdate;
+    f.models.Order.findOneAndUpdate = async (...args) => { writes.push(args); return update(...args); };
+    await watcherFixture(f, async () => result).syncOrder(order);
+    assert.equal(writes.length, 2, "one claim and one combined publish/release");
+    assert.ok(writes[0][1].$set.poll_lease_until instanceof Date);
+    assert.equal(writes[1][1].$set.poll_lease_until, null);
+    assert.ok(writes[1][1].$set.last_check_at instanceof Date);
+    assert.ok(writes[1][1].$set.next_check_at instanceof Date);
+    assert.equal(f.tables.orders[0].verification_count, result.error ? 2 : 0);
+    assert.equal(f.tables.orders[0].otp, "");
+    assert.equal(f.tables.users[0].balance, 10);
+    assert.equal(f.tables.transactions.length, 0);
+  });
+}
+
 test("separate workers share the database polling lease for an active order", async () => {
   const f = walletFixture();
   const order = await f.models.Order.create({ _id: "shared-lease", order_id: "shared-lease", user_id: "u1",
@@ -657,6 +691,31 @@ test("watcher completes an active order when the provider repeats an OTP already
   assert.equal(f.tables.orders[0].otp, "001234");
   assert.equal(f.tables.users[0].balance, 10);
   assert.equal(f.tables.transactions.filter(t => t.type === "refund").length, 0);
+});
+
+test("projected API status reads keep ownership and provider-ID mapping for single and batch requests", async () => {
+  const f = walletFixture("mongodb"), sift = require("sift").default;
+  f.tables.users[0].api_key = "test-key";
+  const rows = [
+    { order_id: "my-order", user_id: "u1", provider_order_id: "shared", external_order_id: "shared", status: "active", otp: "001234", all_otps: ["001234"] },
+    { order_id: "foreign-order", user_id: "u2", provider_order_id: "shared", external_order_id: "shared", status: "active", otp: "wrong", all_otps: ["wrong"] },
+    { order_id: "waiting-order", user_id: "u1", external_order_id: "waiting", status: "active", otp: "", all_otps: [] },
+  ];
+  let projected;
+  f.models.Order.find = filter => ({
+    sort() { return this; }, select(fields) { projected = fields.split(" "); return this; },
+    async lean() { return rows.filter(sift(filter)).map(row => Object.fromEntries(projected.map(field => [field, row[field]]))); },
+  });
+  const routes = routesFixture(f, async () => { throw new Error("read-only statuses must never allocate"); });
+  const single = response();
+  await routes.gateway({ method: "GET", query: { api_key: "test-key", action: "getStatus", id: "shared" } }, single);
+  assert.equal(single.body, "STATUS_OK:001234");
+  const batch = response();
+  await routes.gateway({ method: "GET", query: { api_key: "test-key", action: "getStatusV2", id: "shared,waiting" } }, batch);
+  assert.equal(batch.body.shared, "STATUS_OK:001234");
+  assert.equal(batch.body.waiting, "STATUS_WAIT_CODE");
+  assert.equal(projected.includes("phone"), false);
+  assert.equal(projected.includes("cost"), false);
 });
 
 test("API getStatus only reads saved OTP state and leaves polling to the watcher", async () => {
@@ -1788,6 +1847,7 @@ test("failed background checks release their shared capacity", async () => {
 });
 
 test("background watcher starts new work while one provider request remains pending", async t => {
+  const clock = watcherClock();
   const sift = require("sift").default;
   const pending = new Map();
   const started = [];
@@ -1804,10 +1864,11 @@ test("background watcher starts new work while one provider request remains pend
       started.push(order._id);
       return new Promise(resolve => pending.set(order._id, resolve));
     } },
-  }, { setInterval(callback) { tick = callback; }, console: { log() {}, error() {} } });
+  }, { Date: clock.Date, setInterval(callback) { tick = callback; }, console: { log() {}, error() {} } });
   t.after(watcher.startWatcher());
   await tick();
   rows.push({ _id: "other", status: "active", next_check_at: new Date(0) });
+  clock.advance(250);
   await tick();
   assert.deepEqual(started, ["slow", "other"]);
   await tick();
@@ -1833,6 +1894,35 @@ test("background recovery does not block due-order polling", async t => {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(syncStarted, true);
   releaseRecovery();
+});
+
+test("frequent watcher wakeups cannot exceed ten due-queue reads per second", async t => {
+  const clock = watcherClock();
+  let tick, queries = 0;
+  const watcher = moduleFrom("utils/orderWatcher.js", {
+    "../models/Order": { find() {
+      queries++;
+      const query = { select() { return query; }, sort() { return query; }, limit: async () => [] };
+      return query;
+    } },
+    "./db": { DB_TYPE: "mongodb" },
+    "./wallet": { recoverPendingPurchases: async () => {} },
+    "./providerWebhookQueue": { retryPendingCallbacks: async () => {} },
+    "./orderStatusManager": { syncOrder: async () => {} },
+  }, {
+    Date: clock.Date, setInterval(callback) { tick = callback; },
+    setTimeout() { return 1; }, clearTimeout() {}, clearInterval() {},
+    console: { log() {}, error() {} },
+  });
+  t.after(watcher.startWatcher());
+  for (let millisecond = 0; millisecond < 1000; millisecond++) {
+    await tick();
+    clock.advance(1);
+  }
+  assert.equal(queries, 10);
+  clock.advance(100);
+  await tick();
+  assert.equal(queries, 11, "throttling leaves the next scheduled pass available");
 });
 
 test("server edits reschedule active orders and copy the new interval without changing polling leases", async () => {
@@ -1885,6 +1975,7 @@ test("MySQL due-order query selects the primary key required to sync an order", 
 });
 
 test("background watcher drains 1,000 fast due orders within three seconds in bounded batches", async t => {
+  const clock = watcherClock();
   const sift = require("sift").default;
   const ObjectId = require("mongoose").Types.ObjectId;
   const started = [];
@@ -1906,10 +1997,11 @@ test("background watcher drains 1,000 fast due orders within three seconds in bo
       if (row) row.next_check_at = new Date(Date.now() + 60000);
       active--;
     } },
-  }, { setInterval(callback, ms) { tick = callback; tickMs = ms; }, console: { log() {}, error() {} } });
+  }, { Date: clock.Date, setInterval(callback, ms) { tick = callback; tickMs = ms; }, console: { log() {}, error() {} } });
   t.after(watcher.startWatcher());
   assert.ok(tickMs <= 250);
   for (let elapsed = 0; elapsed < 3000 && started.length < 1000; elapsed += tickMs) {
+    clock.advance(tickMs);
     await tick();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(active, 0);
@@ -1921,6 +2013,7 @@ test("background watcher drains 1,000 fast due orders within three seconds in bo
 
 for (const dbType of ["mongodb", "mysql"]) {
   test(`${dbType}: completion refills cover 6,174 orders without another interval tick`, async t => {
+    const clock = watcherClock();
     const sift = require("sift").default;
     const pending = new Map(), started = new Set(), refills = new Map();
     let tick, sequence = 0, active = 0, peak = 0, queries = 0;
@@ -1958,8 +2051,9 @@ for (const dbType of ["mongodb", "mysql"]) {
         return row;
       } },
     }, {
+      Date: clock.Date,
       setInterval(callback) { tick = callback; }, clearInterval() {},
-      setTimeout(callback) { const id = ++sequence; refills.set(id, callback); return id; },
+      setTimeout(callback, delay) { const id = ++sequence; refills.set(id, { callback, delay }); return id; },
       clearTimeout(id) { refills.delete(id); }, console: { log() {}, error() {} },
     });
     t.after(watcher.startWatcher());
@@ -1969,7 +2063,7 @@ for (const dbType of ["mongodb", "mysql"]) {
     const refill = async () => {
       const job = refills.entries().next().value;
       assert.ok(job, "a coalesced refill must be scheduled");
-      refills.delete(job[0]); job[1]();
+      refills.delete(job[0]); clock.advance(job[1].delay); job[1].callback();
       await new Promise(setImmediate);
     };
     await refill(); await refill();

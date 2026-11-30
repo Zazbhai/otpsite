@@ -196,7 +196,7 @@ test("back/forward cache navigation reconnects the admin stream", async () => {
   await c.timers.advance(300); assert.equal(calls, 1);
 });
 
-function adminRouter(dbType, overrides = {}) {
+function adminRouter(dbType, overrides = {}, runtime = {}) {
   const distribution = [{ _id: "completed", count: 7 }, { _id: "active", count: 3 }, { _id: "cancelled", count: 2 }];
   const models = {
     User: { countDocuments: async () => 20, aggregate: async () => [], findAll: async () => [] },
@@ -239,7 +239,7 @@ function adminRouter(dbType, overrides = {}) {
     if (name.startsWith("../utils/")) return {};
     return require(name);
   };
-  vm.runInNewContext(source("routes/admin.js"), { require: customRequire, module, __dirname: path.join(root, "routes"), console, process: { env: {} } });
+  vm.runInNewContext(source("routes/admin.js"), { require: customRequire, module, __dirname: path.join(root, "routes"), console, process: { env: {} }, ...runtime });
   return { router: module.exports, authorized };
 }
 
@@ -250,6 +250,54 @@ test("OTP-success filter includes active OTP orders and excludes orders with no 
   assert.equal(matches({ status: "active", otp: "001234", all_otps: ["001234"] }), true);
   assert.equal(matches({ status: "active", otp: "", all_otps: ["", null] }), false);
   assert.equal(matches({ status: "completed", otp: "", all_otps: [] }), false);
+});
+
+test("concurrent analytics requests share one snapshot, expire after ten seconds and preserve period filters", async () => {
+  const clock = watcherAnalyticsClock();
+  let reads = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const { router } = adminRouter("mongodb", {
+    User: { countDocuments: async () => { reads++; await gate; return 20; }, aggregate: async () => [] },
+  }, { Date: clock.Date });
+  const handler = router.stack.find(layer => layer.route?.path === "/analytics").route.stack[0].handle;
+  const results = [];
+  const request = range => handler({ query: { range } }, {
+    json(data) { results.push(data); }, status(code) { assert.fail(`unexpected ${code}`); return this; },
+  });
+  const running = Array.from({ length: 25 }, () => request("today"));
+  assert.equal(reads, 2, "only one historical analytics build starts across all concurrent tabs");
+  release(); await Promise.all(running);
+  assert.equal(results.length, 25);
+  assert.ok(results.every(result => result === results[0]));
+  await request("today"); assert.equal(reads, 2);
+  clock.advance(10001);
+  await request("today"); assert.equal(reads, 4);
+  await request("yesterday"); assert.equal(reads, 6);
+  assert.equal(results.at(-1).period.label, "Yesterday");
+});
+
+function watcherAnalyticsClock() {
+  let now = Date.now();
+  return { Date: class extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }, advance(ms) { now += ms; } };
+}
+
+test("failed analytics builds are released so later dashboard refreshes can retry", async () => {
+  let broken = true, reads = 0;
+  const { router } = adminRouter("mongodb", {
+    User: { countDocuments: async () => { reads++; if (broken) throw new Error("temporary database failure"); return 20; }, aggregate: async () => [] },
+  }, { console: { error() {} } });
+  const handler = router.stack.find(layer => layer.route?.path === "/analytics").route.stack[0].handle;
+  const response = () => ({ code: 200, status(code) { this.code = code; return this; }, json(data) { this.data = data; } });
+  const failed = response(); await handler({ query: { range: "today" } }, failed);
+  assert.equal(failed.code, 500);
+  broken = false;
+  const recovered = response(); await handler({ query: { range: "today" } }, recovered);
+  assert.equal(recovered.code, 200);
+  assert.equal(recovered.data.metrics.totalUsers, 20);
+  assert.equal(reads, 4);
 });
 
 for (const dbType of ["mongodb", "mysql"]) {

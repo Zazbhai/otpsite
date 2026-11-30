@@ -75,7 +75,7 @@ async function syncOrder(orderIdOrDoc) {
   const id = String(orderIdOrDoc?._id || orderIdOrDoc?.id || orderIdOrDoc);
   if (runningSyncs >= SYNC_CONCURRENCY || !acquireLock(id)) return null;
   runningSyncs++;
-  let leaseTimer, renewingLease, ownedLease, ownedSchedule, nextRunAt;
+  let leaseTimer, renewingLease, ownedLease, ownedSchedule, nextRunAt, bookkeeping = {};
   try {
     // The watcher already loaded a due-order document. Use it for scheduling
     // and atomically claim the current row below, avoiding a redundant read
@@ -100,12 +100,13 @@ async function syncOrder(orderIdOrDoc) {
       return order;
     }
     const leaseUntil = new Date(now.getTime() + Math.max(interval, 70000));
-    const claimed = await Order.findOneAndUpdate({
+    const claim = Order.findOneAndUpdate({
       _id: id, status: "active", $and: [
         { $or: [{ next_check_at: null }, { next_check_at: { $lte: now } }] },
         { $or: [{ poll_lease_until: null }, { poll_lease_until: { $lte: now } }] },
       ],
     }, { $set: { poll_lease_until: leaseUntil } }, { new: true });
+    const claimed = typeof claim.lean === "function" ? await claim.lean() : await claim;
     if (!claimed) return null;
     order = claimed;
     ownedSchedule = order.next_check_at || null;
@@ -174,6 +175,16 @@ async function syncOrder(orderIdOrDoc) {
       const scheduledAt = new Date(Math.max(pollStartedAt.getTime() + interval, checkedAt.getTime(),
         response.retry_at ? new Date(response.retry_at).getTime() : 0));
       nextRunAt = scheduledAt;
+      // Most checks only say "waiting" or fail transiently. Publish their
+      // timestamp together with the schedule/lease release, instead of doing a
+      // second full-document write/read for each check. OTP and expiry paths
+      // below still reload current state before making financial decisions.
+      if (!expired && !hasOtp(order) && !response.otp?.trim() &&
+          (response.error || response.status === "waiting")) {
+        bookkeeping = { last_check_at: pollStartedAt,
+          ...(response.status === "waiting" ? { verification_count: 0 } : {}) };
+        return Object.assign(order, bookkeeping);
+      }
       order = await Order.findOneAndUpdate({ _id: id, status: "active" }, {
         $set: { last_check_at: pollStartedAt,
           ...(response.status === "waiting" ? { verification_count: 0 } : {}) },
@@ -237,9 +248,9 @@ async function syncOrder(orderIdOrDoc) {
         // while retaining the independent lease until this request finishes.
         const released = nextRunAt && await Order.findOneAndUpdate({
           _id: id, status: "active", poll_lease_until: ownedLease, next_check_at: ownedSchedule,
-        }, { $set: { next_check_at: nextRunAt, poll_lease_until: null } }, { new: true });
+        }, { $set: { ...bookkeeping, next_check_at: nextRunAt, poll_lease_until: null } }, { new: false, projection: { _id: 1 } });
         if (!released) await Order.findOneAndUpdate({ _id: id, poll_lease_until: ownedLease }, {
-          $set: { poll_lease_until: null },
+          $set: { ...bookkeeping, poll_lease_until: null },
         }, { new: true });
       }
     } finally {

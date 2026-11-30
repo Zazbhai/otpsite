@@ -4,6 +4,7 @@ const indexes = [
   ["Service", "Services", "idx_services_allocation", { service_code: 1, country_code: 1, is_active: 1, price: 1 }],
   ["Order", "Orders", "idx_orders_due_queue", { status: 1, next_check_at: 1, _id: 1 }],
   ["Order", "Orders", "idx_orders_server_provider", { server_id: 1, provider_order_id: 1 }],
+  ["Order", "Orders", "idx_orders_user_provider", { user_id: 1, provider_order_id: 1, createdAt: -1 }],
 ];
 
 // Add only the indexes used by authentication, status lookup and allocation.

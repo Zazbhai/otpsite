@@ -272,7 +272,9 @@ async function checkStatus(server, api_order_id) {
     backoffUntil = getProviderBackoff(server);
     if (backoffUntil) return { error: "Provider rate limited", rate_limited: true, retry_at: backoffUntil };
     attempts = attempt + 1;
+    const requestStartedAt = Date.now();
     response = await callProvider(url, server, "GET", undefined, { timeoutMs: remainingMs });
+    require("./pollingMetrics").recordProviderRequest(server, Date.now() - requestStartedAt);
     logToProviderFile(`checkStatus | ATTEMPT=${attempt + 1} | HTTP=${response.status}`);
     if (isRateLimitedResponse(response)) {
       const retryAt = markProviderBackoff(server);

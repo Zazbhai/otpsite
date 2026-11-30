@@ -39,6 +39,11 @@ test("polling timings report recent cycle duration and expire old samples", () =
   assert.equal(snapshot.average_cycle_ms, 1000);
   assert.equal(snapshot.cycles_per_second, 1);
   assert.equal(snapshot.scope, "this_process");
+  metrics.recordProviderRequest({ _id: "scale" }, 250, start + 1000);
+  const transport = metrics.getPollingMetrics({ _id: "scale" }, start + 2000);
+  assert.equal(transport.average_cycle_ms, 1000);
+  assert.equal(transport.average_provider_http_ms, 250);
+  assert.equal(transport.provider_requests_per_second, 0.5);
   assert.equal(metrics.getPollingMetrics({ _id: "unknown" }), null);
   const expired = metrics.getPollingMetrics({ _id: "scale" }, start + 61000);
   assert.equal(expired.sampled_cycles, 0);
@@ -132,13 +137,14 @@ test("API lookup index migration is additive and skips existing SQL indexes", as
   } };
   await ensureApiQueryIndexes({ DB_TYPE: "mysql", sequelize });
   await ensureApiQueryIndexes({ DB_TYPE: "mysql", sequelize });
-  assert.equal(writes.length, 5);
+  assert.equal(writes.length, 6);
   assert.ok(writes.every(sql => sql.startsWith("CREATE INDEX")));
   assert.ok(writes[0].includes("`api_key`"));
   assert.ok(writes[1].includes("`external_order_id`"));
   assert.ok(writes[2].includes("`price`"));
   assert.match(writes[3], /\(`status`, `next_check_at`, `id`\)/);
   assert.match(writes[4], /\(`server_id`, `provider_order_id`\)/);
+  assert.match(writes[5], /\(`user_id`, `provider_order_id`, `createdAt`\)/);
 });
 
 test("MongoDB watcher index covers status, scheduled time and stable queue ordering", async () => {
@@ -148,6 +154,8 @@ test("MongoDB watcher index covers status, scheduled time and stable queue order
   await ensureApiQueryIndexes({ DB_TYPE: "mongodb", models: { User: model, Order: model, Service: model } });
   const queue = writes.find(write => write.options.name === "idx_orders_due_queue");
   assert.deepEqual(queue.fields, { status: 1, next_check_at: 1, _id: 1 });
+  assert.deepEqual(writes.find(write => write.options.name === "idx_orders_user_provider").fields,
+    { user_id: 1, provider_order_id: 1, createdAt: -1 });
 });
 
 test("MongoDB lookup index reuses an existing equivalent index regardless of name", async () => {
