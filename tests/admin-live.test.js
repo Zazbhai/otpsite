@@ -360,8 +360,8 @@ for (const dbType of ["mongodb", "mysql"]) {
   test(`${dbType}: polling health separates active, polling, in-flight and due orders`, async () => {
     let countCall = 0;
     const Order = dbType === "mysql"
-      ? { findAll: async () => [{ active: 200, polled: 190 }], count: async ({ where }) => { countCall++; assert.ok(Object.getOwnPropertySymbols(where).length); return [4, 12, 8][(countCall - 1) % 3]; } }
-      : { aggregate: async () => [{ active: 200, polled: 190 }], countDocuments: async filter => { countCall++; assert.ok(filter.$and?.length >= 2); return [4, 12, 8][(countCall - 1) % 3]; } };
+      ? { findAll: async () => [{ active: 200, polled: 190, fresh: 180 }], count: async ({ where }) => { countCall++; assert.ok(Object.getOwnPropertySymbols(where).length); return [4, 12, 8][(countCall - 1) % 3]; } }
+      : { aggregate: async () => [{ active: 200, polled: 190, fresh: 180 }], countDocuments: async filter => { countCall++; assert.ok(filter.$and?.length >= 2); return [4, 12, 8][(countCall - 1) % 3]; } };
     const Server = dbType === "mysql"
       ? { findAll: async () => [{ id: "poll", name: "Polling server", check_interval: 5, otp_webhook_enabled: false, api_check_status_url: "https://provider/status" }, { id: "hook", name: "Webhook server", check_interval: 2, otp_webhook_enabled: true, api_check_status_url: "https://provider/status" }] }
       : { find: () => ({ select() { return this; }, sort() { return this; }, lean: async () => [{ _id: "poll", name: "Polling server", check_interval: 5, otp_webhook_enabled: false, api_check_status_url: "https://provider/status" }, { _id: "hook", name: "Webhook server", check_interval: 2, otp_webhook_enabled: true, api_check_status_url: "https://provider/status" }] }) };
@@ -378,6 +378,8 @@ for (const dbType of ["mongodb", "mysql"]) {
     assert.equal(result.servers[0].polled_at_least_once, 190);
     assert.equal(result.servers[0].not_yet_polled, 10);
     assert.equal(result.servers[0].all_active_polled_once, false);
+    assert.equal(result.servers[0].continuous_polling_misses, 20);
+    assert.equal(result.servers[0].continuous_polling_ok, false);
     assert.equal(result.servers[0].required_checks_per_second, 40);
     assert.equal(result.servers[0].timing.average_cycle_ms, 500);
     assert.equal(result.servers[0].estimated_concurrency_required, 20);
@@ -873,6 +875,8 @@ test("coverage UI renders OK only for verified full coverage and N/A for webhook
   assert.match(browser.pollCoverageHtml({ polling_enabled: true, active_orders: 10, polled_at_least_once: 9, all_active_polled_once: false }), />Pending</);
   assert.match(browser.pollCoverageHtml({ polling_enabled: true, active_orders: 0 }), /No active orders/);
   assert.match(browser.pollCoverageHtml({ polling_enabled: false }), />N\/A</);
+  assert.match(browser.pollContinuityHtml({ polling_enabled: true, active_orders: 10, continuous_polling_misses: 0 }), />OK</);
+  assert.match(browser.pollContinuityHtml({ polling_enabled: true, active_orders: 10, continuous_polling_misses: 3 }), /MISSES: 3/);
 });
 
 test("admin users table displays the active order count returned by its list API", () => {

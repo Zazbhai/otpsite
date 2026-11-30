@@ -104,15 +104,23 @@ router.get("/polling-health", async (_req, res) => {
       const due = DB_TYPE === "mysql"
         ? { [Op.or]: [{ next_check_at: null }, { next_check_at: { [Op.lte]: now } }] }
         : { $or: [{ next_check_at: { $exists: false } }, { next_check_at: null }, { next_check_at: { $lte: now } }] };
+      const interval = Math.max(1, Number(server.check_interval) || 3);
+      // A request-start timestamp is persisted when the watcher actually
+      // reaches the provider. Allow two configured intervals, with a 30s
+      // floor for slow provider responses, before calling an order a miss.
+      const continuousWindowSeconds = Math.max(interval * 2, 30);
+      const freshSince = new Date(now.getTime() - continuousWindowSeconds * 1000);
       // Count numerator and denominator in the same query. Separate counts can
       // briefly show a false OK while orders complete or new ones are created.
       const coverageQuery = DB_TYPE === "mysql"
         ? Order.findAll({ where: activeFilter, attributes: [
           [require("sequelize").fn("COUNT", require("sequelize").col("id")), "active"],
           [require("sequelize").literal("SUM(CASE WHEN last_provider_poll_at IS NOT NULL THEN 1 ELSE 0 END)"), "polled"],
+          [require("sequelize").literal(`SUM(CASE WHEN last_provider_poll_at >= '${freshSince.toISOString()}' THEN 1 ELSE 0 END)`), "fresh"],
         ], raw: true })
         : Order.aggregate([{ $match: activeFilter }, { $group: { _id: null, active: { $sum: 1 },
-          polled: { $sum: { $cond: [{ $eq: [{ $type: "$last_provider_poll_at" }, "date"] }, 1, 0] } } } }]);
+          polled: { $sum: { $cond: [{ $eq: [{ $type: "$last_provider_poll_at" }, "date"] }, 1, 0] } },
+          fresh: { $sum: { $cond: [{ $gte: ["$last_provider_poll_at", freshSince] }, 1, 0] } } } }]);
       const [coverage, pollingNow, dueOrders, waitingForSlot] = await Promise.all([
         coverageQuery,
         Order.countDocuments ? Order.countDocuments(and([scope, { status: "active" }, leaseActive])) : Order.count({ where: and([scope, { status: "active" }, leaseActive]) }),
@@ -122,12 +130,13 @@ router.get("/polling-health", async (_req, res) => {
       const activeOrders = Number(coverage[0]?.active || 0), polledOnce = Number(coverage[0]?.polled || 0);
       const webhookOnly = isProviderWebhookEnabled(server);
       const pollingConfigured = !webhookOnly && Boolean(server.api_check_status_url);
-      const interval = Math.max(1, Number(server.check_interval) || 3);
       const { getPollingMetrics } = require("../utils/pollingMetrics");
       const timing = typeof getPollingMetrics === "function" ? getPollingMetrics(server) : null;
       const requiredChecksPerSecond = pollingConfigured ? Number(activeOrders || 0) / interval : 0;
       const active = Number(activeOrders) || 0;
       const covered = pollingConfigured ? Math.min(active, Number(polledOnce) || 0) : 0;
+      const fresh = pollingConfigured ? Math.min(active, Number(coverage[0]?.fresh) || 0) : 0;
+      const continuousPollingMisses = pollingConfigured ? Math.max(0, active - fresh) : 0;
       return {
         server_id: id,
         server_name: String(server.name || "Unnamed server"),
@@ -142,6 +151,9 @@ router.get("/polling-health", async (_req, res) => {
         polled_at_least_once: covered,
         not_yet_polled: pollingConfigured ? Math.max(0, active - covered) : 0,
         all_active_polled_once: pollingConfigured && active > 0 && covered === active,
+        continuous_polling_window_seconds: pollingConfigured ? continuousWindowSeconds : 0,
+        continuous_polling_misses: continuousPollingMisses,
+        continuous_polling_ok: pollingConfigured && active > 0 && continuousPollingMisses === 0,
         required_checks_per_second: requiredChecksPerSecond,
         timing,
         estimated_concurrency_required: timing?.average_cycle_ms != null
@@ -149,10 +161,11 @@ router.get("/polling-health", async (_req, res) => {
       };
     }));
     const totals = rows.reduce((sum, row) => {
-      for (const key of ["active_orders", "polling_orders", "due_orders", "polling_now", "waiting_for_poll_slot", "polled_at_least_once", "not_yet_polled"]) sum[key] += row[key];
+      for (const key of ["active_orders", "polling_orders", "due_orders", "polling_now", "waiting_for_poll_slot", "polled_at_least_once", "not_yet_polled", "continuous_polling_misses"]) sum[key] += row[key];
       return sum;
-    }, { active_orders: 0, polling_orders: 0, due_orders: 0, polling_now: 0, waiting_for_poll_slot: 0, polled_at_least_once: 0, not_yet_polled: 0 });
+    }, { active_orders: 0, polling_orders: 0, due_orders: 0, polling_now: 0, waiting_for_poll_slot: 0, polled_at_least_once: 0, not_yet_polled: 0, continuous_polling_misses: 0 });
     totals.all_active_polled_once = totals.polling_orders > 0 && rows.every(row => !row.polling_enabled || row.active_orders === 0 || row.all_active_polled_once);
+    totals.continuous_polling_ok = totals.polling_orders > 0 && rows.every(row => !row.polling_enabled || row.active_orders === 0 || row.continuous_polling_ok);
     return res.json({ generated_at: now.toISOString(), totals, servers: rows });
   } catch (error) {
     console.error("[Admin polling health] Query failed:", error.message);

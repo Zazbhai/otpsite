@@ -51,8 +51,8 @@
         <button type="button" class="btn btn-secondary btn-sm" onclick="loadPollingHealth()">Refresh health</button>
       </div>
       <section class="card" style="padding:0;overflow:hidden;margin-bottom:22px">
-        <div class="poll-table-wrap"><table class="poll-table"><thead><tr><th>Server</th><th>Mode / interval</th><th>Active orders</th><th>Polling now</th><th>Due / backlog</th><th>Polled at least once</th><th>Throughput</th></tr></thead>
-          <tbody id="poll-health-body"><tr><td colspan="7" style="text-align:center;padding:24px"><div class="spinner" style="margin:0 auto"></div></td></tr></tbody>
+        <div class="poll-table-wrap"><table class="poll-table"><thead><tr><th>Server</th><th>Mode / interval</th><th>Active orders</th><th>Polling now</th><th>Due / backlog</th><th>Polled at least once</th><th>Continuous polling</th><th>Throughput</th></tr></thead>
+          <tbody id="poll-health-body"><tr><td colspan="8" style="text-align:center;padding:24px"><div class="spinner" style="margin:0 auto"></div></td></tr></tbody>
         </table></div>
         <div id="poll-health-total" style="padding:10px 14px;color:var(--text-3);font-size:13px"></div>
       </section>
@@ -108,6 +108,14 @@
         : '<span class="badge" style="color:var(--warning)">Pending</span>';
       return `<strong>${polled.toLocaleString()} / ${active.toLocaleString()}</strong> ${badge}<div class="text-muted text-sm">${Number(row.not_yet_polled || 0).toLocaleString()} unverified</div>`;
     }
+    function pollContinuityHtml(row) {
+      if (!row.polling_enabled) return '<span class="badge">N/A</span>';
+      const active = Number(row.active_orders || 0), misses = Number(row.continuous_polling_misses || 0);
+      if (active === 0) return '<span class="badge" style="color:var(--success)">OK</span><div class="text-muted text-sm">No active orders</div>';
+      return misses === 0
+        ? `<span class="badge" style="color:var(--success)" title="Every active order was polled within the continuous polling window.">OK</span>`
+        : `<span class="badge" style="color:var(--warning)" title="Orders with no provider poll in the last ${Number(row.continuous_polling_window_seconds || 0)} seconds.">MISSES: ${misses.toLocaleString()}</span>`;
+    }
     window.loadPollingHealth = async function() {
       const body = document.getElementById("poll-health-body");
       try {
@@ -119,13 +127,15 @@
           <td data-label="Polling now">${Number(row.polling_now || 0).toLocaleString()} / ${Number(row.polling_orders || 0).toLocaleString()}</td>
           <td data-label="Due / backlog">${Number(row.due_orders || 0).toLocaleString()} due / ${Number(row.waiting_for_poll_slot || 0).toLocaleString()} waiting</td>
           <td data-label="Polled at least once">${pollCoverageHtml(row)}</td>
+          <td data-label="Continuous polling">${pollContinuityHtml(row)}</td>
           <td data-label="Throughput">${Number(row.required_checks_per_second || 0).toFixed(1)} checks/s needed${row.timing?.sampled_cycles ? `<div class="text-muted text-sm">${Number(row.timing.cycles_per_second || 0).toFixed(1)} cycles/s · ${Number(row.timing.average_cycle_ms || 0)}ms cycle avg${row.timing.average_provider_http_ms != null ? ` / ${Number(row.timing.average_provider_http_ms)}ms provider HTTP` : ""} · estimate ${Number(row.estimated_concurrency_required || 0)} concurrent slots (this process sample)</div>` : '<div class="text-muted text-sm">Collecting timing samples</div>'}</td>
-        </tr>`).join("") || '<tr><td colspan="7" style="text-align:center;padding:24px">No servers</td></tr>';
+        </tr>`).join("") || '<tr><td colspan="8" style="text-align:center;padding:24px">No servers</td></tr>';
         const totals = data.totals || {};
         document.getElementById("poll-health-total").textContent = `Totals: ${Number(totals.active_orders || 0).toLocaleString()} active · ${Number(totals.polling_now || 0).toLocaleString()} polling now · ${Number(totals.waiting_for_poll_slot || 0).toLocaleString()} due/backlog`;
         document.getElementById("poll-health-total").textContent += ` | ${Number(totals.polled_at_least_once || 0).toLocaleString()} / ${Number(totals.polling_orders || 0).toLocaleString()} polled at least once`;
+        document.getElementById("poll-health-total").textContent += ` | Continuous polling: ${totals.continuous_polling_ok ? "OK" : `MISSES: ${Number(totals.continuous_polling_misses || 0).toLocaleString()}`}`;
         document.getElementById("poll-health-updated").textContent = data.generated_at ? `updated ${pollDate(data.generated_at)}` : "";
-      } catch (error) { body.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--danger)">${escapePollHtml(error.message)}</td></tr>`; }
+      } catch (error) { body.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:24px;color:var(--danger)">${escapePollHtml(error.message)}</td></tr>`; }
     };
     window.loadApiFailures = async function() {
       const body = document.getElementById("api-failure-body");
