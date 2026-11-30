@@ -694,7 +694,7 @@ async function startServer() {
     });
 
   } catch (err) {
-    log("❌ Critical Startup Error: " + err.message);
+    require("./utils/startupFailure").reportStartupFailure(err);
     process.exit(1);
   }
 }

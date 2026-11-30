@@ -130,7 +130,7 @@ if (DB_TYPE === "mysql") {
   orderSchema.index({ server_name: 1, external_order_id: 1 });
   orderSchema.index({ server_id: 1, provider_order_id: 1 });
   orderSchema.index({ user_id: 1, external_order_id: 1, createdAt: -1 }, { name: "idx_orders_user_external" });
-  orderSchema.index({ user_id: 1, provider_order_id: 1, createdAt: -1 }, { name: "idx_orders_user_provider" });
+  orderSchema.index({ user_id: 1, provider_order_id: 1, createdAt: -1 }, { name: "idx_orders_user_provider_created_desc" });
   orderSchema.index({ user_id: 1, createdAt: -1, _id: -1 });
   orderSchema.index({ status: 1, next_check_at: 1 });
   orderSchema.index({ status: 1, next_check_at: 1, _id: 1 }, { name: "idx_orders_due_queue" });

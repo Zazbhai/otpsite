@@ -93,6 +93,8 @@ If the website also becomes slow, keep concurrency bounded rather than increasin
 
 Run `node scripts/migrate-polling-diagnostics.js` when upgrading to install the additive `idx_orders_user_provider` index for user-scoped provider-ID status reads. Startup also ensures this index exists. The `getStatus` and `getStatusV2` read paths fetch only reference/status/OTP fields. Polling Health displays provider HTTP duration separately from the full cycle, which also includes database work; a large gap suggests examining database queues and query plans rather than increasing network concurrency.
 
+MongoDB uses the distinct name `idx_orders_user_provider_created_desc` for `{ user_id: 1, provider_order_id: 1, createdAt: -1 }`. Older deployments may already have `idx_orders_user_provider` with another key pattern; the application and migration preserve it and reuse an equivalent full index if one already exists under any name. No index needs to be dropped to resolve the old-name startup conflict.
+
 `ORDER_SERVER_CACHE_TTL_MS` keeps provider server settings in process memory between polls to avoid repeated MongoDB lookups. It defaults to 15,000 ms and accepts 1,000–60,000 ms. Admin server saves invalidate the local cache immediately. For a single PM2 process, the default is suitable; with multiple processes, each process has its own cache.
 
 Each server’s **Polling Interval (Sec)** controls its own order schedule. Servers set to **Provider webhook** do not call their Check Status URL. A provider response indicating its client database is temporarily unavailable triggers a short provider-wide cooldown so hundreds of active orders do not immediately retry together.

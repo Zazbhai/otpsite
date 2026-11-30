@@ -4,7 +4,9 @@ const indexes = [
   ["Service", "Services", "idx_services_allocation", { service_code: 1, country_code: 1, is_active: 1, price: 1 }],
   ["Order", "Orders", "idx_orders_due_queue", { status: 1, next_check_at: 1, _id: 1 }],
   ["Order", "Orders", "idx_orders_server_provider", { server_id: 1, provider_order_id: 1 }],
-  ["Order", "Orders", "idx_orders_user_provider", { user_id: 1, provider_order_id: 1, createdAt: -1 }],
+  // MongoDB deployments may already use the shorter SQL name for a different
+  // key pattern. Keep its index intact and give this precise pattern a new name.
+  ["Order", "Orders", "idx_orders_user_provider", { user_id: 1, provider_order_id: 1, createdAt: -1 }, "idx_orders_user_provider_created_desc"],
 ];
 
 // Add only the indexes used by authentication, status lookup and allocation.
@@ -19,7 +21,8 @@ async function ensureApiQueryIndexes({ DB_TYPE, sequelize, models }) {
       if (!existing.length) await sequelize.query(`CREATE INDEX \`${name}\` ON \`${table}\` (${Object.keys(fields).map(field => `\`${field === "_id" ? "id" : field}\``).join(", ")})`);
     }
   } else {
-    for (const [model, , name, fields] of indexes) {
+    for (const [model, , requestedName, fields, mongoName] of indexes) {
+      const name = mongoName || requestedName;
       const collection = models[model].collection;
       let existingIndexes;
       try {
