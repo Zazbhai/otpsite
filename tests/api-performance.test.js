@@ -54,6 +54,51 @@ test("wallet queue bounds bursts and releases capacity after rejected work", asy
   assert.equal(await runWalletTask("busy", async () => "ok"), "ok");
 });
 
+test("API authentication coalesces concurrent reads, then reads bans, balances and key revocations afresh", async () => {
+  const { lookupApiUser } = load("utils/apiUserLookup.js");
+  let reads = 0, release, current = { _id: "owner", balance: 20, is_banned: false };
+  const User = { findOne() {
+    reads++;
+    return { select(fields) { assert.equal(fields, "_id balance is_banned discounts"); return this; },
+      lean: () => new Promise(resolve => { release = () => resolve(current); }) };
+  } };
+  const requests = Array.from({ length: 100 }, () => lookupApiUser(User, "secret-test-key", "mongodb"));
+  assert.equal(reads, 1);
+  release(); assert.ok((await Promise.all(requests)).every(user => user.balance === 20));
+  current = { _id: "owner", balance: 4, is_banned: true };
+  const banned = lookupApiUser(User, "secret-test-key", "mongodb");
+  release(); assert.equal((await banned).is_banned, true);
+  current = null;
+  const revoked = lookupApiUser(User, "secret-test-key", "mongodb");
+  release(); assert.equal(await revoked, null);
+  assert.equal(reads, 3);
+});
+
+test("failed API authentication lookups do not poison future requests", async () => {
+  const { lookupApiUser } = load("utils/apiUserLookup.js");
+  let fail = true;
+  const User = { findOne: async () => { if (fail) throw Error("database unavailable"); return { _id: "owner", balance: 5 }; } };
+  await assert.rejects(lookupApiUser(User, "key", "mysql"), /database unavailable/);
+  fail = false;
+  assert.equal((await lookupApiUser(User, "key", "mysql")).balance, 5);
+});
+
+test("full provider SMS wins over extracted codes without treating protocol messages as SMS", () => {
+  const { providerSms } = require("../utils/providerSms");
+  const sms = "Your login code is 001234. Valid for 10 minutes.\nDo not share: example.test #token";
+  for (const body of [
+    { otp: "001234", sms }, { code: "001234", message: sms },
+    { otp: "001234", data: { sms } }, { status: "completed", data: { message: sms } },
+    { status: "success", text: sms }, { code: "001234", full_sms: sms },
+    { otp_code: "001234", sms_text: sms }, { verification_code: "001234", sms_message: sms },
+  ]) assert.equal(providerSms(body), sms);
+  assert.equal(providerSms({ status: "waiting", message: "Waiting for SMS" }), null);
+  assert.equal(providerSms({ status: "cancelled", code: "NO_ACTIVATION", message: "Order ended" }), null);
+  assert.equal(providerSms({ status: "error", code: 500, message: "Server error" }), null);
+  assert.equal(providerSms({ status: "success", otp: "001234", message: "SUCCESS" }), "001234");
+  assert.equal(providerSms({ otp: "", code: "001234" }), "001234");
+});
+
 function load(file, dependencies = {}, extra = {}) {
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), {
@@ -187,7 +232,7 @@ test("API lookup index migration is additive and skips existing SQL indexes", as
   } };
   await ensureApiQueryIndexes({ DB_TYPE: "mysql", sequelize });
   await ensureApiQueryIndexes({ DB_TYPE: "mysql", sequelize });
-  assert.equal(writes.length, 6);
+  assert.equal(writes.length, 7);
   assert.ok(writes.every(sql => sql.startsWith("CREATE INDEX")));
   assert.ok(writes[0].includes("`api_key`"));
   assert.ok(writes[1].includes("`external_order_id`"));
@@ -195,6 +240,7 @@ test("API lookup index migration is additive and skips existing SQL indexes", as
   assert.match(writes[3], /\(`status`, `next_check_at`, `id`\)/);
   assert.match(writes[4], /\(`server_id`, `provider_order_id`\)/);
   assert.match(writes[5], /\(`user_id`, `provider_order_id`, `createdAt`\)/);
+  assert.match(writes[6], /\(`server_name`, `provider_order_id`\)/);
 });
 
 test("MongoDB watcher index covers status, scheduled time and stable queue ordering", async () => {

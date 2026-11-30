@@ -157,9 +157,10 @@ async function reservePurchase({ userId, orderId, amount, description }) {
   const price = positiveMoney(amount);
   return userTransaction(userId, async session => {
     const options = optionsFor(session);
-    const user = await User.findOneAndUpdate({ _id: userId, is_banned: { $ne: true }, balance: { $gte: price } }, {
+    const userQuery = User.findOneAndUpdate({ _id: userId, is_banned: { $ne: true }, balance: { $gte: price } }, {
       $inc: { balance: -price, total_spent: price, total_orders: 1 },
-    }, { ...options, new: true });
+    }, { ...options, new: true, projection: { _id: 1, balance: 1 } });
+    const user = await (typeof userQuery.lean === "function" ? userQuery.lean() : userQuery);
     if (!user) throw new Error("INSUFFICIENT_BALANCE");
     await createTransaction({ user_id: String(userId), type: "purchase", amount: -price, balance_after: user.balance,
       order_id: orderId, reference: `ORDER-PURCHASE:${orderId}`, status: "pending", description }, options);

@@ -967,8 +967,8 @@ function routesFixture(f, getNumber, rebuyCancelledOrder = async () => { throw n
     "../utils/providerOrderId": { providerOrderId: order => String(order?.provider_order_id || order?.external_order_id || "").trim() },
     "../utils/orderStatusManager": { syncOrder },
     "../models/User": f.models.User, "../models/Order": f.models.Order, "../models/Transaction": f.models.Transaction,
-    "../models/Service": { findById: async () => service, find: () => ({ sort: () => ({ limit: async () => [service] }) }) },
-    "../models/Server": { findById: async () => server, findOne: async () => server, find: (...args) => f.serverFind(...args) },
+    "../models/Service": { findById: (...args) => f.serviceLookup ? f.serviceLookup(...args) : Promise.resolve(service), find: () => ({ sort: () => ({ limit: async () => [service] }) }) },
+    "../models/Server": { findById: (...args) => f.allocationServerLookup ? f.allocationServerLookup(...args) : Promise.resolve(server), findOne: async () => server, find: (...args) => f.serverFind(...args) },
     "../utils/providerApi": { getNumber, checkStatus, cancelOrder: (...args) => f.cancelOrder ? f.cancelOrder(...args) : Promise.resolve({ success: true }) },
     "../middleware/auth": { loginRequired() {}, optionalLogin() {} },
     "../utils/realtimeEmitter": { emitToUser(userId, event, payload) { f.balanceEvents.push({ userId, event, payload }); } }, "../utils/adminRealtime": { notifyAdminChange() {} },
@@ -2236,6 +2236,75 @@ test("website duplicate buy requests allocate once and failed allocation restore
   assert.equal(f.tables.orders.length, 0);
   assert.equal(f.tables.transactions.filter(t => t.type === "refund").length, 1);
 });
+
+for (const dbType of ["mongodb", "mysql"]) {
+  test(`${dbType}: website allocation reads service and discounts in parallel without a configuration transaction`, async () => {
+    const f = walletFixture(dbType);
+    let releaseService, discountRead = false, started = false;
+    const serviceRead = new Promise(resolve => { releaseService = resolve; });
+    f.serviceLookup = (...args) => { assert.equal(args.length, 1); started = true; return serviceRead; };
+    const userFind = f.models.User.findById;
+    f.models.User.findById = (...args) => { discountRead = true; return userFind(...args); };
+    const routes = routesFixture(f, async () => ({ api_order_id: "fast-provider", phone: "919000000000" }));
+    // The read-only configuration path must not take a database transaction.
+    // wallet already captured the real transactional helper in its own module.
+    f.db.withTransaction = () => { throw Error("unexpected configuration transaction"); };
+    const result = response();
+    const request = routes.purchase({ userId: "u1", body: { service_id: "svc" } }, result);
+    await new Promise(setImmediate);
+    assert.equal(started, true);
+    assert.equal(discountRead, true, "discount lookup starts while service read is pending");
+    releaseService(routes.service);
+    await request;
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.body.order.provider_order_id, "fast-provider");
+    assert.equal(f.tables.users[0].balance, 4);
+    assert.equal(f.tables.transactions.filter(tx => tx.type === "purchase" && tx.status === "completed").length, 1);
+  });
+}
+
+test("website allocation failures return after debit reversal while provider cleanup remains pending", { timeout: 1000 }, async t => {
+  const f = walletFixture();
+  f.wallet.finalizePurchase = async () => { throw Error("Order persistence failed"); };
+  let finishCleanup, cleanups = 0;
+  const pending = new Promise(resolve => { finishCleanup = resolve; });
+  t.after(() => finishCleanup({ success: true }));
+  f.cancelOrder = async () => { cleanups++; return pending; };
+  const routes = routesFixture(f, async () => ({ api_order_id: "cleanup-web", phone: "919000000000" }));
+  const result = response();
+  await routes.purchase({ userId: "u1", body: { service_id: "svc" } }, result);
+  assert.equal(result.statusCode, 500);
+  assert.equal(cleanups, 1);
+  assert.equal(f.tables.users[0].balance, 10);
+  assert.equal(f.tables.transactions.filter(tx => tx.type === "refund").length, 1);
+});
+
+for (const format of ["plain", "json", "nested-json"]) {
+  test(`${format}: provider's full SMS survives parsing, order persistence and both API status formats`, async () => {
+    const message = 'Your OTP is 001234: sign in to Example.\nExpires in 10 minutes. Do not share. #ABC/+=';
+    const body = format === "plain" ? `STATUS_OK:${message}` : JSON.stringify(format === "json"
+      ? { status: "completed", otp: "001234", sms: message }
+      : { status: "completed", data: { code: "001234", message } });
+    const provider = moduleFrom("utils/providerApi.js", {}, {
+      AbortSignal, fetch: async () => ({ ok: true, status: 200, text: async () => body }),
+    });
+    const parsed = await provider.checkStatus({ api_check_status_url: "https://provider.test/full?id=$id" }, "full-sms-provider");
+    assert.equal(parsed.otp, message);
+    const f = walletFixture("mongodb");
+    f.tables.users[0].api_key = "test-key";
+    const order = await f.models.Order.create({ order_id: "full-sms-local", user_id: "u1", server_name: "s",
+      provider_order_id: "full-sms-provider", external_order_id: "full-sms-provider", status: "active", otp: "", all_otps: [], next_check_at: new Date(0) });
+    await watcherFixture(f, async () => parsed).syncOrder(order);
+    assert.equal(f.tables.orders[0].otp, message);
+    assert.deepEqual(f.tables.orders[0].all_otps, [message]);
+    const routes = routesFixture(f, async () => ({}));
+    for (const action of ["getStatus", "getStatusV2"]) {
+      const result = response();
+      await routes.gateway({ method: "GET", query: { api_key: "test-key", action, id: "full-sms-provider" } }, result);
+      assert.equal(action === "getStatus" ? result.body : result.body['full-sms-provider'], `STATUS_OK:${message}`);
+    }
+  });
+}
 
 test("MySQL refund conditions generate IS NULL rather than IN (NULL) for legacy null OTPs", async () => {
   const f = await mysqlFixture();

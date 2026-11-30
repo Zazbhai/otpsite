@@ -10,7 +10,7 @@ const Country = require("../models/Country");
 const providerApi = require("../utils/providerApi");
 const { calculateUserPrice, parseDiscounts } = require("../utils/pricing");
 const { nanoid } = require("nanoid");
-const { withTransaction } = require("../utils/db");
+const { withTransaction, DB_TYPE } = require("../utils/db");
 const { notifyAdminChange } = require("../utils/adminRealtime");
 const { recordOrderSms } = require("../utils/orderSms");
 const { emitToUser } = require("../utils/realtimeEmitter");
@@ -18,6 +18,7 @@ const { rebuyCancelledOrder, cancelCompletedOrderForRebuy } = require("../utils/
 const { providerOrderId } = require("../utils/providerOrderId");
 const { retryForOrder } = require("../utils/providerWebhookQueue");
 const { logProviderApiFailure } = require("../utils/providerApiFailureLogger");
+const { lookupApiUser } = require("../utils/apiUserLookup");
 
 async function serverForOrder(order) {
   if (order?.server_id && typeof Server.findById === "function") {
@@ -77,7 +78,7 @@ router.all("/", async (req, res) => {
     if (typeof action !== "string") return res.send("BAD_ACTION");
     if (query.id !== undefined && (typeof query.id !== "string" || !query.id.trim())) return res.send("BAD_REQUEST");
 
-    const user = await User.findOne({ api_key });
+    const user = await lookupApiUser(User, api_key, DB_TYPE);
     if (!user) return res.send("BAD_KEY");
     userForFailureLog = user;
     if (user.is_banned) return res.send("USER_BANNED");
@@ -160,7 +161,9 @@ router.all("/", async (req, res) => {
         }
 
         // Find matching services and pick the cheapest one
-        const services = await Service.find(filter).sort({ price: 1 }).limit(1);
+        let servicesQuery = Service.find(filter).sort({ price: 1 }).limit(1);
+        if (typeof servicesQuery.select === "function") servicesQuery = servicesQuery.select("_id name price server_id service_code country_code image_url icon_color");
+        const services = await (DB_TYPE !== "mysql" && typeof servicesQuery.lean === "function" ? servicesQuery.lean() : servicesQuery);
         if (!services || services.length === 0) return res.send("BAD_SERVICE");
 
         const svc = services[0];
@@ -174,7 +177,8 @@ router.all("/", async (req, res) => {
         if (maxPrice && finalPrice > parseFloat(maxPrice)) return res.send("NO_NUMBERS");
 
         mark("server_lookup");
-        const serverConf = await Server.findById(svc.server_id);
+        const serverQuery = Server.findById(svc.server_id);
+        const serverConf = await (DB_TYPE !== "mysql" && typeof serverQuery.lean === "function" ? serverQuery.lean() : serverQuery);
         if (!serverConf || !serverConf.is_active) return res.send("NO_NUMBERS");
 
         // 1. Pre-check and deduct balance atomically

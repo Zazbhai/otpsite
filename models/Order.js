@@ -82,6 +82,7 @@ if (DB_TYPE === "mysql") {
       { fields: ['createdAt'] },
       { fields: ['order_id'], unique: true },
       { fields: ['server_name', 'external_order_id'] },
+      { name: "idx_orders_allocation_provider", fields: ['server_name', 'provider_order_id'] },
       { fields: ['server_id', 'provider_order_id'] },
       { name: "idx_orders_server_external", fields: ['server_id', 'external_order_id'] },
     ]

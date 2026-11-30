@@ -101,6 +101,19 @@ Each server’s **Polling Interval (Sec)** controls its own order schedule. Serv
 
 ## Admin diagnostics
 
+Number allocation reads current service/server configuration and customer
+discounts without a separate read-only transaction. Website service and discount
+lookups run in parallel. MongoDB allocation reads use plain projected objects;
+wallet reservation and order/ledger finalization still commit transactionally
+before a successful number response. Concurrent API authentication requests
+share only an in-flight database lookup, with no completed balance or ban cache.
+
+Provider polling preserves the full SMS in the existing OTP/history fields.
+For JSON providers, full SMS/message fields take precedence over a separate
+numeric OTP code. `getStatus` returns `STATUS_OK:<full SMS>` and `getStatusV2`
+returns the same content for each order. Existing orders that saved only a code
+cannot reconstruct message text the provider did not previously save.
+
 Polling Health also shows **Polled at least once** for currently active orders.
 This uses the durable `last_provider_poll_at` field, recorded only after an
 actual provider request finishes (including failed responses/timeouts).

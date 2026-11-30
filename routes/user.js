@@ -488,8 +488,6 @@ router.post("/orders", async (req, res) => {
   }
   orderLocks.add(req.userId);
 
-  const { withTransaction } = require("../utils/db");
-  
   let balanceDeducted = false;
   const reservedOrderId = "ORD-" + nanoid(16).toUpperCase();
   let finalPrice = 0;
@@ -502,37 +500,28 @@ router.post("/orders", async (req, res) => {
     if (!service_id) return res.status(400).json({ error: "service_id is required" });
 
     // Prepare trusted service/provider configuration before reserving funds
-    const orderResult = await withTransaction(async (session) => {
-      const queryOptions = process.env.DB_TYPE === "mysql" ? { transaction: session } : { session };
-      
-      const service = process.env.DB_TYPE === "mysql" 
-        ? await Service.findById(service_id, queryOptions)
-        : await Service.findById(service_id, null, queryOptions);
+    // These are read-only configuration lookups. Run independent reads in
+    // parallel; wallet reservation/finalization retain their own transactions.
+    const plain = query => DB_TYPE !== "mysql" && typeof query.lean === "function" ? query.lean() : query;
+    const [service, userDoc] = await Promise.all([
+      plain(Service.findById(service_id)), plain(User.findById(req.userId).select("discounts")),
+    ]);
+    if (!service || !service.is_active) throw new Error("Service not found or inactive");
 
-      if (!service || !service.is_active) throw new Error("Service not found or inactive");
+    const d = parseDiscounts(userDoc?.discounts);
+    const calculatedPrice = calculateUserPrice(service.price, service.name, d, String(service.server_id?._id || service.server_id || ''));
+    if (!Number.isFinite(calculatedPrice) || calculatedPrice <= 0) throw new Error("INVALID_SERVICE_PRICE");
 
-      // Apply User Discount
-      const userDoc = await User.findById(req.userId).select("discounts");
-      const d = parseDiscounts(userDoc?.discounts);
-      const calculatedPrice = calculateUserPrice(service.price, service.name, d, String(service.server_id?._id || service.server_id || ''));
-      if (!Number.isFinite(calculatedPrice) || calculatedPrice <= 0) throw new Error("INVALID_SERVICE_PRICE");
+    if (calculatedPrice !== service.price) {
+      console.log(`[Order] Discount applied for user ${req.userId}: ${service.name} (${service.price} -> ${calculatedPrice})`);
+    }
 
-      if (calculatedPrice !== service.price) {
-        console.log(`[Order] Discount applied for user ${req.userId}: ${service.name} (${service.price} -> ${calculatedPrice})`);
-      }
+    const serverConf = await plain(Server.findById(service.server_id));
 
-      const serverConf = process.env.DB_TYPE === "mysql"
-        ? await Server.findById(service.server_id, queryOptions)
-        : await Server.findById(service.server_id, null, queryOptions);
+    if (!serverConf) throw new Error("Server not configured");
 
-      if (!serverConf) throw new Error("Server not configured");
-
-      if (!serverConf.is_active) throw new Error("Server not configured");
-      // Return configuration needed for API call
-      return { service, serverConf, finalPrice: calculatedPrice };
-    });
-
-    const { service, serverConf } = orderResult;
+    if (!serverConf.is_active) throw new Error("Server not configured");
+    const orderResult = { service, serverConf, finalPrice: calculatedPrice };
     localServerConf = serverConf;
     finalPrice = orderResult.finalPrice;
     const reservedUser = await wallet.reservePurchase({
@@ -600,7 +589,8 @@ router.post("/orders", async (req, res) => {
       });
 
       if (reversed && err.message !== "DUPLICATE_EXTERNAL_ORDER" && localProviderRes?.api_order_id && localServerConf) {
-        await providerApi.cancelOrder(localServerConf, localProviderRes.api_order_id).catch(() => {});
+        providerApi.cancelOrder(localServerConf, localProviderRes.api_order_id)
+          .catch(cleanupError => console.error("[Website allocation cleanup]", cleanupError.code || cleanupError.message));
       }
     }
 

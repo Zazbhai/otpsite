@@ -302,11 +302,9 @@ async function checkStatus(server, api_order_id, { onRequest } = {}) {
 
   const payload = response.data.data && typeof response.data.data === "object" ? response.data.data : {};
   const providerStatus = String(response.data.status || response.data.state || payload.status || payload.state || "").trim().toUpperCase();
-  const providerOtp = response.data.otp ?? response.data.code ?? response.data.sms ??
-    response.data.otp_code ?? response.data.verification_code ?? payload.otp ?? payload.code ?? payload.sms ??
-    payload.otp_code ?? payload.verification_code;
+  const providerOtp = require("./providerSms").providerSms(response.data);
   if (providerOtp !== undefined && providerOtp !== null && String(providerOtp).trim()) {
-     return { status: ["COMPLETED", "SUCCESS", "SUCCESSFUL", "RECEIVED", "TRUE"].includes(providerStatus) ? "completed" : "waiting",
+     return { status: ["COMPLETED", "SUCCESS", "SUCCESSFUL", "RECEIVED", "TRUE", "STATUS_OK"].includes(providerStatus) ? "completed" : "waiting",
        otp: String(providerOtp).trim() };
   }
 

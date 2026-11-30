@@ -7,6 +7,7 @@ const indexes = [
   // MongoDB deployments may already use the shorter SQL name for a different
   // key pattern. Keep its index intact and give this precise pattern a new name.
   ["Order", "Orders", "idx_orders_user_provider", { user_id: 1, provider_order_id: 1, createdAt: -1 }, "idx_orders_user_provider_created_desc"],
+  ["Order", "Orders", "idx_orders_allocation_provider", { server_name: 1, provider_order_id: 1 }],
 ];
 
 // Add only the indexes used by authentication, status lookup and allocation.
