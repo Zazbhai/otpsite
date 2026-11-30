@@ -229,7 +229,7 @@ async function syncOrder(orderIdOrDoc) {
         if (!cancelled?.success) return Order.findById(id);
       }
       const result = await refundOrder(id, expired ? "expired" : response.status,
-        `${expired ? "Expired" : "Provider ended"} order ${order.order_id} (no OTP)`);
+        `${expired ? "Expired" : "Provider ended"} order ${order.order_id} (no OTP)`, undefined, { background: true });
       if (result.refunded) {
         emitToUser(String(order.user_id), "balance", { balance: result.newBalance });
         announce(result.order);
@@ -237,6 +237,13 @@ async function syncOrder(orderIdOrDoc) {
       return result.order;
     }
     return order;
+  } catch (error) {
+    // Hot expired rows must yield to the rest of the queue after failed cleanup.
+    // Keep them active and retry later; no provider response authorizes a refund
+    // unless the wallet transaction has actually committed.
+    if (ownedLease) nextRunAt = new Date(Date.now() + 15000);
+    if (error.message === "WALLET_BUSY") return null;
+    throw error;
   } finally {
     clearInterval(leaseTimer);
     try {

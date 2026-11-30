@@ -32,6 +32,7 @@ test("wallet queue serializes one user but lets different users proceed independ
   }));
   await Promise.resolve();
   assert.equal(active, 1);
+  await assert.rejects(runWalletTask("same", async () => "cleanup", { background: true }), /WALLET_BUSY/);
   let otherFinished = false;
   await runWalletTask("other", async () => { otherFinished = true; });
   assert.equal(otherFinished, true);
@@ -40,6 +41,7 @@ test("wallet queue serializes one user but lets different users proceed independ
   assert.equal(peak, 1);
   await assert.rejects(runWalletTask("same", async () => { throw Error("rollback"); }), /rollback/);
   assert.equal(await runWalletTask("same", async () => "recovered"), "recovered");
+  assert.equal(await runWalletTask("same", async () => "cleanup", { background: true }), "cleanup");
 });
 
 test("wallet queue bounds bursts and releases capacity after rejected work", async () => {

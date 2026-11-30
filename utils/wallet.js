@@ -4,7 +4,7 @@ const Transaction = require("../models/Transaction");
 const { DB_TYPE, withTransaction } = require("./db");
 const { positiveMoney, money } = require("./money");
 const { runWalletTask } = require("./walletQueue");
-const userTransaction = (userId, task) => runWalletTask(userId, () => withTransaction(task));
+const userTransaction = (userId, task, options) => runWalletTask(userId, () => withTransaction(task), options);
 
 async function orderOwner(orderId) {
   const lookup = Order.findById(orderId);
@@ -48,7 +48,7 @@ function publishDeposit(result) {
 
 // The database claim, credit and ledger entry commit together. Memory locks
 // reduce redundant work but are never part of the financial safety guarantee.
-async function refundOrder(orderId, status, description, session) {
+async function refundOrder(orderId, status, description, session, { background = false } = {}) {
   if (!["cancelled", "expired", "refunded"].includes(status)) throw new Error("INVALID_STATUS");
   const refund = async session => {
     const options = optionsFor(session);
@@ -81,7 +81,7 @@ async function refundOrder(orderId, status, description, session) {
     }, options);
     return { refunded: true, order: claimed, newBalance: user.balance };
   };
-  return session ? refund(session) : userTransaction(await orderOwner(orderId), refund);
+  return session ? refund(session) : userTransaction(await orderOwner(orderId), refund, { background });
 }
 
 // Claim an existing payment using its primary key and owner, not an untrusted

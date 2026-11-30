@@ -6,9 +6,12 @@ let totalPending = 0;
 const MAX_PER_USER = 256;
 const MAX_PENDING = 2048;
 
-async function runWalletTask(userId, task) {
+async function runWalletTask(userId, task, { background = false } = {}) {
   const key = String(userId);
   const previous = queues.get(key);
+  // Overdue cleanup must never queue hundreds of refunds ahead of a live
+  // purchase. Leave busy background work due for a later scheduled retry.
+  if (background && previous?.pending) throw new Error("WALLET_BUSY");
   if ((previous?.pending || 0) >= MAX_PER_USER || totalPending >= MAX_PENDING) {
     throw new Error("WALLET_BUSY");
   }
