@@ -51,8 +51,8 @@
         <button type="button" class="btn btn-secondary btn-sm" onclick="loadPollingHealth()">Refresh health</button>
       </div>
       <section class="card" style="padding:0;overflow:hidden;margin-bottom:22px">
-        <div class="poll-table-wrap"><table class="poll-table"><thead><tr><th>Server</th><th>Mode / interval</th><th>Active orders</th><th>Polling now</th><th>Due / backlog</th></tr></thead>
-          <tbody id="poll-health-body"><tr><td colspan="5" style="text-align:center;padding:24px"><div class="spinner" style="margin:0 auto"></div></td></tr></tbody>
+        <div class="poll-table-wrap"><table class="poll-table"><thead><tr><th>Server</th><th>Mode / interval</th><th>Active orders</th><th>Polling now</th><th>Due / backlog</th><th>Throughput</th></tr></thead>
+          <tbody id="poll-health-body"><tr><td colspan="6" style="text-align:center;padding:24px"><div class="spinner" style="margin:0 auto"></div></td></tr></tbody>
         </table></div>
         <div id="poll-health-total" style="padding:10px 14px;color:var(--text-3);font-size:13px"></div>
       </section>
@@ -110,11 +110,12 @@
           <td data-label="Active orders"><strong>${Number(row.active_orders || 0).toLocaleString()}</strong></td>
           <td data-label="Polling now">${Number(row.polling_now || 0).toLocaleString()} / ${Number(row.polling_orders || 0).toLocaleString()}</td>
           <td data-label="Due / backlog">${Number(row.due_orders || 0).toLocaleString()} due / ${Number(row.waiting_for_poll_slot || 0).toLocaleString()} waiting</td>
-        </tr>`).join("") || '<tr><td colspan="5" style="text-align:center;padding:24px">No servers</td></tr>';
+          <td data-label="Throughput">${Number(row.required_checks_per_second || 0).toFixed(1)} checks/s needed${row.timing?.sampled_cycles ? `<div class="text-muted text-sm">${Number(row.timing.cycles_per_second || 0).toFixed(1)} cycles/s · ${Number(row.timing.average_cycle_ms || 0)}ms avg · estimate ${Number(row.estimated_concurrency_required || 0)} concurrent slots (this process sample)</div>` : '<div class="text-muted text-sm">Collecting timing samples</div>'}</td>
+        </tr>`).join("") || '<tr><td colspan="6" style="text-align:center;padding:24px">No servers</td></tr>';
         const totals = data.totals || {};
         document.getElementById("poll-health-total").textContent = `Totals: ${Number(totals.active_orders || 0).toLocaleString()} active · ${Number(totals.polling_now || 0).toLocaleString()} polling now · ${Number(totals.waiting_for_poll_slot || 0).toLocaleString()} due/backlog`;
         document.getElementById("poll-health-updated").textContent = data.generated_at ? `updated ${pollDate(data.generated_at)}` : "";
-      } catch (error) { body.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:24px;color:var(--danger)">${escapePollHtml(error.message)}</td></tr>`; }
+      } catch (error) { body.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--danger)">${escapePollHtml(error.message)}</td></tr>`; }
     };
     window.loadApiFailures = async function() {
       const body = document.getElementById("api-failure-body");

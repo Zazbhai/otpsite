@@ -79,11 +79,15 @@ The process must be able to reach MongoDB/MySQL and the provider URLs. If MongoD
 
 ## Polling configuration
 
-`ORDER_POLL_CONCURRENCY` controls the maximum number of provider status requests per Node process. It defaults to 256 and accepts 1-512. A 12-core / 64-GB VPS can start at 256; reduce it if the provider or MongoDB saturates:
+`ORDER_POLL_CONCURRENCY` controls the maximum number of simultaneous background order checks per Node process. It defaults to 256 and accepts 1-4096. The watcher fetches at most 256 rows per database batch and refills free slots after completions. A 12-core / 64-GB VPS can start at 256; reduce it if the provider or MongoDB saturates:
 
 ```dotenv
 ORDER_POLL_CONCURRENCY=256
 ```
+
+Size polling from actual demand: `required checks/s = active polling orders / interval seconds`. Estimate simultaneous slots as `required checks/s * average full check duration in seconds`, allowing headroom. For 6,174 orders at 3 seconds, demand is 2,058 checks/s. At a 500ms full cycle this needs about 1,029 concurrent slots; at 2 seconds it needs about 4,116. RAM alone cannot reduce provider response times or database work.
+
+Polling Health shows required checks/s and recent full-cycle timings from the serving Node process (including database work). These timing samples are held in memory, cover up to 60 seconds, and are not cluster-wide HTTP request counters. Multiple processes may display different samples. A large persistent backlog means the requested cadence is not being met. Increase concurrency gradually only while throughput improves and provider errors/database CPU remain acceptable; otherwise increase the interval or use provider webhooks. Provider-wide cooldowns still apply after rate limits or database-unavailable responses. Multiple workers share database leases so they do not intentionally poll the same activation concurrently.
 
 `ORDER_SERVER_CACHE_TTL_MS` keeps provider server settings in process memory between polls to avoid repeated MongoDB lookups. It defaults to 15,000 ms and accepts 1,000–60,000 ms. Admin server saves invalidate the local cache immediately. For a single PM2 process, the default is suitable; with multiple processes, each process has its own cache.
 

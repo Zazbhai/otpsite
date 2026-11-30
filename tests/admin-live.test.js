@@ -224,6 +224,8 @@ function adminRouter(dbType, overrides = {}) {
         ? ({ key: "yesterday", date: "2026-11-22", start: new Date(-86400000), end: new Date(0), timezone: "Asia/Calcutta", label: "Yesterday" })
         : ({ key: "today", date: "2026-11-23", start: new Date(0), end: new Date(86400000), timezone: "Asia/Calcutta", label: "Today" }) };
     if (name === "../utils/orderSuccess") return require("../utils/orderSuccess");
+    if (name === "../utils/pollingMetrics") return { getPollingMetrics: server => String(server._id || server.id) === "poll"
+      ? { sampled_cycles: 100, average_cycle_ms: 500, cycles_per_second: 38, scope: "this_process" } : null };
     if (name === "../utils/adminRealtime") return { streamAdminChanges: (req, res) => res.json({ streamed: true }) };
     if (name === "../utils/orderRescheduler") return { rescheduleActiveOrdersForServer: async server => {
       const alternatives = [{ server_id: String(server.id || server._id) }, { server_name: server.name }];
@@ -325,8 +327,12 @@ for (const dbType of ["mongodb", "mysql"]) {
     assert.equal(result.servers[0].due_orders, 12);
     assert.equal(result.servers[0].waiting_for_poll_slot, 8);
     assert.equal(result.servers[0].poll_interval_seconds, 5);
+    assert.equal(result.servers[0].required_checks_per_second, 40);
+    assert.equal(result.servers[0].timing.average_cycle_ms, 500);
+    assert.equal(result.servers[0].estimated_concurrency_required, 20);
     assert.equal(result.servers[1].active_orders, 200);
     assert.equal(result.servers[1].polling_enabled, false);
+    assert.equal(result.servers[1].required_checks_per_second, 0);
     assert.equal(result.servers[1].polling_orders, 0);
     assert.equal(result.servers[1].polling_now, 0);
     assert.equal(result.totals.active_orders, 400);
@@ -794,7 +800,7 @@ test("modified browser scripts and inline admin scripts parse", () => {
       if (!/src\s*=|application\/ld\+json/.test(match[1])) new vm.Script(match[2], { filename: `${file}.html` });
     }
   }
-  for (const file of ["buy", "orders", "api-docs", "admin/servers"]) {
+  for (const file of ["buy", "orders", "api-docs", "admin/servers", "admin/polling-logs"]) {
     const html = source(`views/${file}.html`);
     for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
       if (!/src\s*=|application\/ld\+json/.test(match[1])) new vm.Script(match[2], { filename: `${file}.html` });

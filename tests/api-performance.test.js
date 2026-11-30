@@ -16,7 +16,8 @@ test("polling concurrency defaults high for I/O parallelism and caps unsafe valu
   };
   assert.equal(readConfig(undefined), 256);
   assert.equal(readConfig("512"), 512);
-  assert.equal(readConfig("900"), 512);
+  assert.equal(readConfig("1024"), 1024);
+  assert.equal(readConfig("9000"), 4096);
   assert.equal(readConfig("0"), 256);
 });
 
@@ -27,6 +28,24 @@ function load(file, dependencies = {}, extra = {}) {
   });
   return module.exports;
 }
+
+test("polling timings report recent cycle duration and expire old samples", () => {
+  const metrics = load("utils/pollingMetrics.js");
+  const start = 100000;
+  metrics.recordPollingCycle({ server_id: "scale" }, 500, start);
+  metrics.recordPollingCycle({ server_id: "scale" }, 1500, start + 1000);
+  const snapshot = metrics.getPollingMetrics({ _id: "scale" }, start + 2000);
+  assert.equal(snapshot.sampled_cycles, 2);
+  assert.equal(snapshot.average_cycle_ms, 1000);
+  assert.equal(snapshot.cycles_per_second, 1);
+  assert.equal(snapshot.scope, "this_process");
+  assert.equal(metrics.getPollingMetrics({ _id: "unknown" }), null);
+  const expired = metrics.getPollingMetrics({ _id: "scale" }, start + 61000);
+  assert.equal(expired.sampled_cycles, 0);
+  assert.equal(expired.average_cycle_ms, null);
+  metrics.recordPollingCycle({ server_name: "legacy" }, 250, start);
+  assert.equal(metrics.getPollingMetrics({ _id: "new-id", name: "legacy" }, start + 1000).average_cycle_ms, 250);
+});
 
 test("concurrent API middleware requests share one settings read and invalidation rejects stale cache writes", async () => {
   const pending = [];

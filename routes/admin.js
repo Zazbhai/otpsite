@@ -113,6 +113,9 @@ router.get("/polling-health", async (_req, res) => {
       const webhookOnly = isProviderWebhookEnabled(server);
       const pollingConfigured = !webhookOnly && Boolean(server.api_check_status_url);
       const interval = Math.max(1, Number(server.check_interval) || 3);
+      const { getPollingMetrics } = require("../utils/pollingMetrics");
+      const timing = typeof getPollingMetrics === "function" ? getPollingMetrics(server) : null;
+      const requiredChecksPerSecond = pollingConfigured ? Number(activeOrders || 0) / interval : 0;
       return {
         server_id: id,
         server_name: String(server.name || "Unnamed server"),
@@ -124,6 +127,10 @@ router.get("/polling-health", async (_req, res) => {
         due_orders: pollingConfigured ? Number(dueOrders) || 0 : 0,
         polling_now: pollingConfigured ? Number(pollingNow) || 0 : 0,
         waiting_for_poll_slot: pollingConfigured ? Number(waitingForSlot) || 0 : 0,
+        required_checks_per_second: requiredChecksPerSecond,
+        timing,
+        estimated_concurrency_required: timing?.average_cycle_ms != null
+          ? Math.ceil(requiredChecksPerSecond * timing.average_cycle_ms / 1000) : null,
       };
     }));
     const totals = rows.reduce((sum, row) => {

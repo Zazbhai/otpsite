@@ -1,6 +1,7 @@
 const Order = require("../models/Order");
 const { syncOrder } = require("./orderStatusManager");
 const { POLL_CONCURRENCY, WATCH_INTERVAL_MS } = require("./pollingConfig");
+const { recordPollingCycle } = require("./pollingMetrics");
 
 /**
  * Background watcher that periodically synchronizes all active orders.
@@ -12,14 +13,16 @@ function startWatcher() {
   let isRunning = false;
   let lastRecoveryAt = 0;
   let recoveryRunning = false;
+  let refillTimer = null;
+  let stopped = false;
   // Keep both a stable string key (for local de-duplication) and the native
   // database ID (ObjectId/number) used by the indexed exclusion query.
   const inFlight = new Map();
   const CONCURRENCY = POLL_CONCURRENCY;
 
   // Wake frequently, but only load orders whose indexed check time has arrived.
-  setInterval(async () => {
-    if (isRunning) return; // Prevent overlapping runs
+  async function pollDueOrders() {
+    if (stopped || isRunning) return; // Prevent overlapping runs
     isRunning = true;
 
     try {
@@ -37,7 +40,9 @@ function startWatcher() {
       }
       const { Op } = require("sequelize");
       const { DB_TYPE } = require("./db");
-      const capacity = CONCURRENCY - inFlight.size;
+      // Bound database batches even when operators allow thousands of network
+      // requests. Refill while they run instead of loading an enormous batch.
+      const capacity = Math.min(256, CONCURRENCY - inFlight.size);
       if (capacity <= 0) return;
 
       // Optimization: Fetch ONLY active orders that are due for a check
@@ -84,20 +89,44 @@ function startWatcher() {
       // Let each request finish independently; one slow provider must not hold
       // the next batch or stop purchase recovery on subsequent timer ticks.
       for (const order of dueOrders) {
+        if (stopped) break;
         const id = String(order._id || order.id);
         if (inFlight.has(id)) continue;
         const databaseId = DB_TYPE === "mysql" ? (order.id ?? order._id) : (order._id ?? order.id);
         inFlight.set(id, databaseId);
+        const startedAt = Date.now();
         Promise.resolve().then(() => syncOrder(order))
+          .then(result => { if (result) recordPollingCycle(order, Date.now() - startedAt); })
           .catch(err => console.error("[Order Monitor] Order sync failed:", err.message))
-          .finally(() => inFlight.delete(id));
+          .finally(() => {
+            inFlight.delete(id);
+            requestRefill();
+          });
       }
+      if (inFlight.size < CONCURRENCY) requestRefill();
     } catch (err) {
       console.error("[Order Monitor] Global loop error:", err.message);
     } finally {
       isRunning = false;
     }
-  }, WATCH_INTERVAL_MS);
+  }
+
+  function requestRefill() {
+    if (stopped || refillTimer) return;
+    // Coalesce completions into one database query, rather than doing a query
+    // per order or leaving free slots idle until the 250ms periodic tick.
+    refillTimer = setTimeout(() => {
+      refillTimer = null;
+      void pollDueOrders();
+    }, 25);
+    refillTimer.unref?.();
+  }
+  const intervalTimer = setInterval(pollDueOrders, WATCH_INTERVAL_MS);
+  return function stopWatcher() {
+    stopped = true;
+    clearInterval(intervalTimer);
+    clearTimeout(refillTimer);
+  };
 }
 
 module.exports = { startWatcher };
