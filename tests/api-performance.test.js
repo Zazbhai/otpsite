@@ -21,6 +21,37 @@ test("polling concurrency defaults high for I/O parallelism and caps unsafe valu
   assert.equal(readConfig("0"), 256);
 });
 
+test("wallet queue serializes one user but lets different users proceed independently", async () => {
+  const { runWalletTask } = load("utils/walletQueue.js");
+  let active = 0, peak = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const running = Array.from({ length: 30 }, () => runWalletTask("same", async () => {
+    active++; peak = Math.max(peak, active);
+    await gate;
+    active--;
+  }));
+  await Promise.resolve();
+  assert.equal(active, 1);
+  let otherFinished = false;
+  await runWalletTask("other", async () => { otherFinished = true; });
+  assert.equal(otherFinished, true);
+  release();
+  await Promise.all(running);
+  assert.equal(peak, 1);
+  await assert.rejects(runWalletTask("same", async () => { throw Error("rollback"); }), /rollback/);
+  assert.equal(await runWalletTask("same", async () => "recovered"), "recovered");
+});
+
+test("wallet queue bounds bursts and releases capacity after rejected work", async () => {
+  const { runWalletTask } = load("utils/walletQueue.js");
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const running = Array.from({ length: 256 }, () => runWalletTask("busy", () => gate));
+  await assert.rejects(runWalletTask("busy", () => "overflow"), /WALLET_BUSY/);
+  release(); await Promise.all(running);
+  assert.equal(await runWalletTask("busy", async () => "ok"), "ok");
+});
+
 function load(file, dependencies = {}, extra = {}) {
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "..", file), "utf8"), {

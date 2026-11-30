@@ -3,6 +3,15 @@ const Order = require("../models/Order");
 const Transaction = require("../models/Transaction");
 const { DB_TYPE, withTransaction } = require("./db");
 const { positiveMoney, money } = require("./money");
+const { runWalletTask } = require("./walletQueue");
+const userTransaction = (userId, task) => runWalletTask(userId, () => withTransaction(task));
+
+async function orderOwner(orderId) {
+  const lookup = Order.findById(orderId);
+  const current = typeof lookup.select === "function" ? await lookup.select("user_id").lean() : await lookup;
+  if (!current) throw new Error("ORDER_NOT_FOUND");
+  return current.user_id;
+}
 
 const optionsFor = session => DB_TYPE === "mysql" ? { transaction: session, lock: true } : { session };
 const createTransaction = async (data, options) => DB_TYPE === "mysql"
@@ -72,13 +81,13 @@ async function refundOrder(orderId, status, description, session) {
     }, options);
     return { refunded: true, order: claimed, newBalance: user.balance };
   };
-  return session ? refund(session) : withTransaction(refund);
+  return session ? refund(session) : userTransaction(await orderOwner(orderId), refund);
 }
 
 // Claim an existing payment using its primary key and owner, not an untrusted
 // caller's account. Failed notifications may later become confirmed payments.
 async function creditDeposit({ transactionId, userId, config, description, amount }) {
-  return withTransaction(async session => {
+  return userTransaction(userId, async session => {
     const options = optionsFor(session);
     const claimed = await Transaction.findOneAndUpdate(
       { _id: transactionId, user_id: String(userId), type: "deposit", status: { $in: ["pending", "failed"] } },
@@ -110,7 +119,7 @@ async function creditDeposit({ transactionId, userId, config, description, amoun
 // UTR uniqueness is enforced by the existing reference unique index. The
 // reservation is written BEFORE credit; two users cannot redeem one receipt.
 async function creditReceipt({ reference, userId, amount, config, description, orderNo }) {
-  return withTransaction(async session => {
+  return userTransaction(userId, async session => {
     const options = optionsFor(session);
     const existing = await Transaction.findOne({ reference }, null, options);
     if (existing && (String(existing.user_id) !== String(userId) || existing.status === "completed" || existing.type !== "deposit")) throw new Error("ALREADY_REDEEMED");
@@ -146,7 +155,7 @@ async function creditReceipt({ reference, userId, amount, config, description, o
 
 async function reservePurchase({ userId, orderId, amount, description }) {
   const price = positiveMoney(amount);
-  return withTransaction(async session => {
+  return userTransaction(userId, async session => {
     const options = optionsFor(session);
     const user = await User.findOneAndUpdate({ _id: userId, is_banned: { $ne: true }, balance: { $gte: price } }, {
       $inc: { balance: -price, total_spent: price, total_orders: 1 },
@@ -230,7 +239,9 @@ async function finalizePurchase(orderData) {
 }
 
 async function reversePurchase(orderId) {
-  const result = await withTransaction(async session => {
+  const reservation = await Transaction.findOne({ order_id: orderId, type: "purchase", status: "pending" });
+  if (!reservation) return false;
+  const result = await userTransaction(reservation.user_id, async session => {
     const options = optionsFor(session);
     const claimed = await Transaction.findOneAndUpdate({ order_id: orderId, type: "purchase", status: "pending" }, {
       $set: { status: "failed" },
@@ -266,7 +277,7 @@ async function recoverPendingPurchases() {
 async function adjustBalance({ userId, amount, description }) {
   const delta = money(amount);
   if (!delta) throw new Error("INVALID_AMOUNT");
-  return withTransaction(async session => {
+  return userTransaction(userId, async session => {
     const options = optionsFor(session);
     const filter = { _id: userId };
     if (delta < 0) filter.balance = { $gte: -delta };
@@ -283,7 +294,7 @@ async function adjustBalance({ userId, amount, description }) {
 async function setBalance(userId, target) {
   const value = money(target);
   if (value < 0) throw new Error("INVALID_AMOUNT");
-  return withTransaction(async session => {
+  return userTransaction(userId, async session => {
     const options = optionsFor(session);
     const previous = await User.findOneAndUpdate({ _id: userId }, { $set: { balance: value } }, { ...options, new: false });
     if (!previous) throw new Error("USER_NOT_FOUND");
