@@ -5,8 +5,6 @@ const mongoose = require("mongoose");
 const cors = require("cors");
 const path = require("path");
 const os = require("os");
-const rateLimit = require("express-rate-limit");
-const { createHash } = require("node:crypto");
 const fs = require("fs");
 const { getCachedSettings } = require("./utils/settingsCache");
 
@@ -61,39 +59,9 @@ app.use((req, res, next) => {
   next();
 });
 
-// API rate limit: up to 1,000 requests per authenticated user/API key per rolling
-// minute. Anonymous requests remain keyed by IP. Keying authenticated traffic by
-// user prevents a reverse proxy's shared IP from throttling every customer at once.
-function apiRateLimitKey(req) {
-  const auth = req.headers.authorization || "";
-  const token = auth.startsWith("Bearer ")
-    ? auth.slice(7)
-    : (req.cookies?.token || req.query?.token || "");
-  const { decodeToken } = require("./middleware/auth");
-  const payload = token ? decodeToken(token) : null;
-  if (payload?.user_id) return "user:" + String(payload.user_id);
-
-  // API gateway calls authenticate with api_key instead of a JWT. Hash it so
-  // credentials never become part of rate-limit store keys or diagnostics.
-  const apiKey = req.query?.api_key || req.body?.api_key;
-  if (apiKey) {
-    const digest = createHash("sha256").update(String(apiKey)).digest("hex");
-    return "api:" + digest;
-  }
-
-  return "ip:" + (req.ip || "unknown");
-}
-
-app.use("/api/", rateLimit({
-  windowMs: 60 * 1000,
-  max: 1000,
-  // Authenticated provider callbacks bypass the customer API quota so traffic
-  // bursts and client usage cannot throttle incoming OTP deliveries.
-  skip: req => /^\/provider\/webhook\/[^/]+\/?$/.test(req.path),
-  keyGenerator: apiRateLimitKey,
-  standardHeaders: true,
-  legacyHeaders: false,
-}));
+// API request policy: no general per-minute quota on customer APIs or callbacks.
+// Route authentication, wallet backpressure and per-order concurrency checks
+// still apply; removing them could allow duplicate charges or refunds.
 // Maintenance Mode Interceptor
 app.use(async (req, res, next) => {
   const { isMaintenanceOn } = require("./utils/maintenance");
@@ -274,8 +242,8 @@ app.use("/api/payment/omnipay", require("./routes/omnipayWebhook"));
 app.use("/api/payment/heleket", require("./routes/heleketWebhook"));
 app.use("/api/payment/eaglepay", require("./routes/eaglepayWebhook"));
 // Provider callbacks authenticate with a server secret or signature; no user session is needed.
-// Exempt callbacks from customer API throttling; durable/idempotent writes and
-// per-order database conditions handle retries and parallel provider delivery.
+// Durable/idempotent writes and per-order database conditions handle retries
+// and parallel provider delivery without a callback request quota.
 app.use("/api/provider/webhook", require("./routes/providerWebhook"));
 // Private operational endpoint. Deliberately omitted from public API docs.
 app.use("/api/private/order-history", require("./routes/privateOrderHistory"));

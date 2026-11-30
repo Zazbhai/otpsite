@@ -240,6 +240,7 @@
     <section id="auth" class="api-section" style="margin-bottom:32px;min-width:0;">
         <h2 style="font-size:16px;font-weight:700;color:var(--on-surface,#0b1c30);margin:0 0 8px;">🔑 Authentication</h2>
         <p style="font-size:13px;color:var(--on-surface-variant,#434654);margin:0 0 14px;">All requests must include your <code>api_key</code> parameter.</p>
+        <p style="font-size:13px;color:var(--on-surface-variant,#434654);margin:0 0 14px;">There is no per-minute request quota. Requests still require valid credentials, sufficient balance and an available provider. Duplicate order operations and overloaded wallet queues can be rejected; retry transient failures with backoff.</p>
         
         <div style="background:var(--surface,#fff);border:1px solid var(--outline-variant,#c3c5d7);border-radius:12px;padding:18px;">
             <div style="font-size:10px;text-transform:uppercase;color:var(--outline,#717589);font-weight:800;margin-bottom:10px;letter-spacing:0.05em;">Your API Key</div>
@@ -352,7 +353,6 @@ getBalance();</pre>
                     <thead><tr><th>Code</th><th>Description</th></tr></thead>
                     <tbody>
                         <tr><td><code>BAD_ACTION</code></td><td>Invalid action.</td></tr>
-                        <tr><td><code>TOO_MANY_REQUESTS</code></td><td>Rate limit exceeded.</td></tr>
                     </tbody>
                 </table>
             </div>

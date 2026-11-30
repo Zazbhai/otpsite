@@ -5,7 +5,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const express = require("express");
-const rateLimit = require("express-rate-limit");
 const root = path.resolve(__dirname, "..");
 const source = name => fs.readFileSync(path.join(root, name), "utf8");
 
@@ -99,16 +98,15 @@ async function fixture(t, dbType = "mongodb") {
   app.use(load("utils/webhookLogging.js", {}, { console: { info: (...args) => logs.push(args) } }).logProviderWebhook);
   app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf.toString("utf8"); } }));
   let maintenance = false;
-  // Execute the production limit and maintenance middleware to verify callbacks
-  // continue to work when customer traffic is throttled or buying is paused.
+  // Execute the production API policy and maintenance middleware so request
+  // bursts and maintenance exemptions exercise the deployed middleware.
   const main = source("server.js");
-  vm.runInNewContext(main.slice(main.indexOf('app.use("/api/", rateLimit({'), main.indexOf("// Database Health Check Middleware")), {
-    app, apiRateLimitKey: () => "test-customer",
-    rateLimit: options => rateLimit({ ...options, max: 1, validate: false }),
+  vm.runInNewContext(main.slice(main.indexOf("// API request policy:"), main.indexOf("// Database Health Check Middleware")), {
+    app,
     require: name => name === "./utils/maintenance" ? { isMaintenanceOn: async () => maintenance } : { decodeToken: () => null },
   });
   vm.runInNewContext(main.slice(main.indexOf("// Provider callbacks authenticate"), main.indexOf("// Private operational endpoint")), {
-    app, rateLimit, require: () => router,
+    app, require: () => router,
   });
   app.get("/api/customer-test", (_, res) => res.json({ ok: true }));
   const listener = app.listen(0, "127.0.0.1");
@@ -346,11 +344,26 @@ test("Servers page displays normalized modes, verifies save responses and retain
   assert.equal(element("save-btn").disabled, false);
 });
 
-test("callbacks remain available during maintenance and after customer API throttling", async t => {
+test("customer API accepts more than 1,000 requests in a minute, including parallel requests", { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  let accepted = 0;
+  for (let batch = 0; batch < 34; batch++) {
+    const responses = await Promise.all(Array.from({ length: 30 }, () => fetch(`${f.base}/api/customer-test`)));
+    for (const response of responses) {
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("ratelimit-limit"), null);
+      assert.deepEqual(await response.json(), { ok: true });
+      accepted++;
+    }
+  }
+  assert.equal(accepted, 1020);
+});
+
+test("callbacks remain available during maintenance while customer buying is paused", async t => {
   const f = await fixture(t);
   assert.equal((await fetch(`${f.base}/api/customer-test`)).status, 200);
-  assert.equal((await fetch(`${f.base}/api/customer-test`)).status, 429);
   f.maintenance(true);
+  assert.equal((await fetch(`${f.base}/api/customer-test`)).status, 503);
   const order = f.add();
   assert.equal((await f.send({ orderId: order.external_order_id, otp: "001234" })).status, 200);
   assert.equal(order.status, "completed");
