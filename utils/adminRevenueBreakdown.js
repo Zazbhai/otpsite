@@ -11,33 +11,67 @@ const pending = new Map();
 const money = value => Math.round((Number(value) || 0) * 10000) / 10000;
 
 async function buildSnapshot(period) {
-  let grouped;
+  let grouped, activeGrouped;
   if (DB_TYPE === "mysql") {
     const { Op, fn, col } = require("sequelize");
     const dates = period.key === "all" ? {}
       : { createdAt: { [Op.gte]: period.start, [Op.lt]: period.end } };
-    grouped = await Order.findAll({
-      where: { [Op.and]: [mysqlOrderSuccessFilter(Op), dates] },
-      attributes: ["user_id", [fn("SUM", col("cost")), "successful_spent"],
-        [fn("COUNT", col("id")), "successful_orders"]],
-      group: ["user_id"], raw: true,
-    });
+    [grouped, activeGrouped] = await Promise.all([
+      Order.findAll({
+        where: { [Op.and]: [mysqlOrderSuccessFilter(Op), dates] },
+        attributes: ["user_id", [fn("SUM", col("cost")), "successful_spent"],
+          [fn("COUNT", col("id")), "successful_orders"]],
+        group: ["user_id"], raw: true,
+      }),
+      Order.findAll({
+        where: { [Op.and]: [{ status: "active" }, dates] },
+        attributes: ["user_id", [fn("SUM", col("cost")), "active_value"],
+          [fn("COUNT", col("id")), "active_orders"]],
+        group: ["user_id"], raw: true,
+      }),
+    ]);
   } else {
-    grouped = await Order.aggregate([
-      { $match: { ...mongoOrderSuccessFilter(), ...(period.key === "all" ? {}
-        : { createdAt: { $gte: period.start, $lt: period.end } }) } },
-      { $group: { _id: "$user_id", successful_spent: { $sum: "$cost" }, successful_orders: { $sum: 1 } } },
-    ]).option({ maxTimeMS: 15000 });
+    const dates = period.key === "all" ? {} : { createdAt: { $gte: period.start, $lt: period.end } };
+    [grouped, activeGrouped] = await Promise.all([
+      Order.aggregate([
+        { $match: { ...mongoOrderSuccessFilter(), ...dates } },
+        { $group: { _id: "$user_id", successful_spent: { $sum: "$cost" }, successful_orders: { $sum: 1 } } },
+      ]).option({ maxTimeMS: 15000 }),
+      Order.aggregate([
+        { $match: { status: "active", ...dates } },
+        { $group: { _id: "$user_id", active_value: { $sum: "$cost" }, active_orders: { $sum: 1 } } },
+      ]).option({ maxTimeMS: 15000 }),
+    ]);
   }
-  const rows = grouped.map(row => ({
-    user_id: String(row.user_id ?? row._id ?? ""),
-    successful_spent: money(row.successful_spent),
-    successful_orders: Number(row.successful_orders) || 0,
-  })).sort((a, b) => b.successful_spent - a.successful_spent || a.user_id.localeCompare(b.user_id));
+  const rowsByUser = new Map();
+  for (const row of grouped) {
+    rowsByUser.set(String(row.user_id ?? row._id ?? ""), {
+      user_id: String(row.user_id ?? row._id ?? ""),
+      successful_spent: money(row.successful_spent),
+      successful_orders: Number(row.successful_orders) || 0,
+      active_value: 0,
+      active_orders: 0,
+    });
+  }
+  for (const row of activeGrouped) {
+    const userId = String(row.user_id ?? row._id ?? "");
+    const existing = rowsByUser.get(userId) || {
+      user_id: userId, successful_spent: 0, successful_orders: 0,
+      active_value: 0, active_orders: 0,
+    };
+    existing.active_value = money(row.active_value);
+    existing.active_orders = Number(row.active_orders) || 0;
+    rowsByUser.set(userId, existing);
+  }
+  const rows = [...rowsByUser.values()]
+    .sort((a, b) => b.successful_spent - a.successful_spent || a.user_id.localeCompare(b.user_id));
   return { generated_at: new Date().toISOString(), rows, summary: {
-    users: rows.length,
+    users: rows.filter(row => row.successful_orders > 0).length,
     successful_spent: money(rows.reduce((sum, row) => sum + row.successful_spent, 0)),
     successful_orders: rows.reduce((sum, row) => sum + row.successful_orders, 0),
+    active_users: rows.filter(row => row.active_orders > 0).length,
+    active_orders: rows.reduce((sum, row) => sum + row.active_orders, 0),
+    active_value: money(rows.reduce((sum, row) => sum + row.active_value, 0)),
   } };
 }
 

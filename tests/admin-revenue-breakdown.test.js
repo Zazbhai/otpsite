@@ -12,6 +12,9 @@ function matchesSql(row, where) {
     const expected = where[key];
     if (key === Op.and) return expected.every(part => matchesSql(row, part));
     if (key === Op.or) return expected.some(part => matchesSql(row, part));
+    if (!expected || typeof expected !== "object" || expected instanceof Date) {
+      return expected instanceof Date ? row[key]?.getTime() === expected.getTime() : row[key] === expected;
+    }
     return Reflect.ownKeys(expected).every(operator => {
       const value = row[key];
       if (operator === Op.gte) return value >= expected[operator];
@@ -25,8 +28,8 @@ function matchesSql(row, where) {
 
 function fixture(dbType = "mongodb", extra = {}) {
   let time = Date.parse("2026-12-01T08:00:00Z"), builds = 0, fail = false;
-  const ids = dbType === "mysql" ? ["1", "2", "3"]
-    : ["000000000000000000000001", "000000000000000000000002", "000000000000000000000003"];
+  const ids = dbType === "mysql" ? ["1", "2", "3", "4"]
+    : ["000000000000000000000001", "000000000000000000000002", "000000000000000000000003", "000000000000000000000004"];
   const order = (user, cost, date, otp = "received", all = [], status = "completed") => ({
     user_id: ids[user], cost, createdAt: new Date(date), otp,
     all_otps: dbType === "mysql" ? JSON.stringify(all) : all, status,
@@ -40,19 +43,24 @@ function fixture(dbType = "mongodb", extra = {}) {
     order(1, 8, "2026-12-01T18:30:00Z"),
     order(1, 99, "2026-12-01T05:00:00Z", "", [], "cancelled"),
     order(0, 99, "2026-12-01T05:00:00Z", ""),
+    order(2, 6, "2026-12-01T06:00:00Z", "", [], "active"),
+    order(3, 8.75, "2026-12-01T07:00:00Z", "", [], "active"),
   ];
   const users = [
     { id: ids[0], _id: ids[0], username: "alice", email: "alice@example.test", balance: 100 },
     { id: ids[1], _id: ids[1], username: "bob", email: "bob@example.test", balance: 4.75 },
   ];
-  async function group(where) {
+  async function group(where, active = false) {
     builds++;
     if (extra.gate) await extra.gate;
     if (fail) throw new Error("database unavailable");
     const grouped = new Map();
     for (const row of orders.filter(dbType === "mysql" ? row => matchesSql(row, where) : sift(where))) {
-      const current = grouped.get(row.user_id) || { _id: row.user_id, user_id: row.user_id, successful_spent: 0, successful_orders: 0 };
-      current.successful_spent += row.cost; current.successful_orders++;
+      if (active && row.status !== "active") continue;
+      const current = grouped.get(row.user_id) || { _id: row.user_id, user_id: row.user_id,
+        successful_spent: 0, successful_orders: 0, active_value: 0, active_orders: 0 };
+      if (active) { current.active_value += row.cost; current.active_orders++; }
+      else { current.successful_spent += row.cost; current.successful_orders++; }
       grouped.set(row.user_id, current);
     }
     return [...grouped.values()];
@@ -60,10 +68,11 @@ function fixture(dbType = "mongodb", extra = {}) {
   const Order = dbType === "mysql" ? { findAll(options) {
     assert.equal(options.raw, true);
     assert.equal(options.group[0], "user_id");
-    return group(options.where);
+    const active = options.where[Op.and].some(part => part.status === "active");
+    return group(options.where, active);
   } } : { aggregate(pipeline) { return { option(options) {
     assert.equal(options.maxTimeMS, 15000);
-    return group(pipeline[0].$match);
+    return group(pipeline[0].$match, pipeline[0].$match.status === "active");
   } }; } };
   const User = dbType === "mysql" ? { findAll(options) {
     assert.deepEqual(Array.from(options.attributes), ["id", "username", "display_name", "email", "balance"]);
@@ -96,12 +105,20 @@ for (const dbType of ["mongodb", "mysql"]) {
     assert.equal(data.summary.successful_spent, 37.875);
     assert.equal(data.summary.successful_orders, 4);
     assert.equal(data.summary.users, 3);
+    assert.equal(data.summary.active_users, 3);
+    assert.equal(data.summary.active_orders, 3);
+    assert.equal(data.summary.active_value, 19.875);
     assert.equal(data.users[0].username, "bob");
     assert.equal(data.users[1].successful_orders, 2, "active orders with OTPs are successful");
+    assert.equal(data.users[1].active_orders, 1, "OTP-received orders can remain active");
+    assert.equal(data.users[1].active_value, 5.125);
     assert.equal(data.users[1].average_spent, 7.6875);
     assert.equal(data.users[1].current_balance, 100);
     assert.equal(data.users[2].user_exists, false);
     assert.equal(data.users[2].current_balance, null);
+    assert.equal(data.users[3].successful_orders, 0, "active-only users stay visible in the breakdown");
+    assert.equal(data.users[3].active_orders, 1);
+    assert.equal(data.users[3].active_value, 8.75);
     assert.ok(Math.abs(data.users.reduce((sum, user) => sum + user.revenue_share, 0) - 1) < 1e-12);
   });
   test(dbType + ": periods use purchase date and India midnight boundaries", async () => {
@@ -114,15 +131,15 @@ for (const dbType of ["mongodb", "mysql"]) {
   });
   test(dbType + ": paginated rows retain full totals and refresh balances without regrouping", async () => {
     const f = fixture(dbType), first = await f.get({ limit: "1" });
-    assert.equal(first.users.length, 1); assert.equal(first.pages, 3);
+    assert.equal(first.users.length, 1); assert.equal(first.pages, 4);
     f.users[1].balance = 9;
     assert.equal((await f.get({ limit: 1 })).users[0].current_balance, 9);
     const second = await f.get({ page: 2, limit: 1 });
     assert.equal(second.users[0].username, "alice");
     assert.equal(second.summary.successful_spent, first.summary.successful_spent);
-    assert.equal((await f.get({ page: 99, limit: 1 })).page, 3);
-    assert.equal(f.builds(), 1);
-    f.advance(10001); await f.get(); assert.equal(f.builds(), 2);
+    assert.equal((await f.get({ page: 99, limit: 1 })).page, 4);
+    assert.equal(f.builds(), 2);
+    f.advance(10001); await f.get(); assert.equal(f.builds(), 4);
   });
 }
 
@@ -130,11 +147,13 @@ test("concurrent breakdown requests share grouped data and failures can retry", 
   let release; const gate = new Promise(resolve => { release = resolve; });
   const f = fixture("mongodb", { gate });
   const requests = Array.from({ length: 20 }, () => f.get());
-  assert.equal(f.builds(), 1); release(); await Promise.all(requests);
+  assert.equal(f.builds(), 2); release(); await Promise.all(requests);
   f.advance(10001); f.fail(true);
   await assert.rejects(f.get(), /database unavailable/);
-  f.fail(false); assert.equal((await f.get()).summary.successful_orders, 4);
-  assert.equal(f.builds(), 3);
+  f.fail(false); const data = await f.get();
+  assert.equal(data.summary.successful_orders, 4);
+  assert.equal(data.summary.active_orders, 3);
+  assert.equal(f.builds(), 6);
 });
 
 test("invalid pagination and dates reject before running aggregates", async () => {
