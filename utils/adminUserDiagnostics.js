@@ -52,34 +52,34 @@ async function failureBreakdown({ ProviderApiFailure, userId, query = {} }) {
   if (!Number.isSafeInteger(causeLimit) || causeLimit < 1 || causeLimit > MAX_CAUSES) throw new Error("Invalid cause limit");
   const offset = Number(query.offset ?? 0);
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1000000) throw new Error("Invalid failure offset");
-  let causes;
-  let total = 0;
+  let causes, total, recent;
   if (DB_TYPE === "mysql") {
     const { Op, fn, col } = require("sequelize");
     const where = { ...sqlScope(userId, period, Op), action: "getNumber" };
-    causes = await ProviderApiFailure.findAll({
+    const [groupRows, countRows, recentRows] = await Promise.all([ProviderApiFailure.findAll({
       where,
       attributes: ["failure_type", "http_status", [fn("MIN", col("message")), "example_message"], [fn("COUNT", col("id")), "occurrences"], [fn("MIN", col("createdAt")), "first_seen"], [fn("MAX", col("createdAt")), "last_seen"]],
       group: ["failure_type", "http_status"],
       order: [[fn("COUNT", col("id")), "DESC"], ["failure_type", "ASC"]],
       limit: causeLimit, raw: true,
-    });
-    const countRows = await ProviderApiFailure.findAll({ where, attributes: [[fn("COUNT", col("id")), "count"]], raw: true });
+    }), ProviderApiFailure.findAll({ where, attributes: [[fn("COUNT", col("id")), "count"]], raw: true }),
+    ProviderApiFailure.findAll({ where, attributes: ["order_id", "service", "country", "failure_type", "message", "http_status", "attempts", "request_id", "createdAt"], order: [["createdAt", "DESC"], ["id", "DESC"]], limit, offset, raw: true })]);
+    causes = groupRows;
     total = Number(countRows[0]?.count || 0);
+    recent = recentRows;
   } else {
-    const grouped = await ProviderApiFailure.aggregate([
+    const [grouped, count, recentRows] = await Promise.all([ProviderApiFailure.aggregate([
       { $match: failureMatch(userId, period) },
       { $group: { _id: { failure_type: "$failure_type", http_status: "$http_status" }, example_message: { $first: "$message" }, occurrences: { $sum: 1 }, first_seen: { $min: "$createdAt" }, last_seen: { $max: "$createdAt" } } },
       { $sort: { occurrences: -1, "_id.failure_type": 1 } },
       { $limit: causeLimit },
       { $project: { _id: 0, failure_type: "$_id.failure_type", example_message: 1, http_status: "$_id.http_status", occurrences: 1, first_seen: 1, last_seen: 1 } },
-    ]).option({ maxTimeMS: 15000 });
+    ]).option({ maxTimeMS: 15000 }), ProviderApiFailure.countDocuments(failureMatch(userId, period)),
+    ProviderApiFailure.find(failureMatch(userId, period)).select("order_id service country failure_type message http_status attempts request_id createdAt").sort({ createdAt: -1, _id: -1 }).skip(offset).limit(limit).lean()]);
     causes = grouped;
-    total = Number(await ProviderApiFailure.countDocuments(failureMatch(userId, period)) || 0);
+    total = Number(count || 0);
+    recent = recentRows;
   }
-  const recent = DB_TYPE === "mysql"
-    ? await ProviderApiFailure.findAll({ where: { ...sqlScope(userId, period, require("sequelize").Op), action: "getNumber" }, attributes: ["order_id", "service", "country", "failure_type", "message", "http_status", "attempts", "request_id", "createdAt"], order: [["createdAt", "DESC"], ["id", "DESC"]], limit, offset, raw: true })
-    : await ProviderApiFailure.find(failureMatch(userId, period)).select("order_id service country failure_type message http_status attempts request_id createdAt").sort({ createdAt: -1, _id: -1 }).skip(offset).limit(limit).lean();
   return {
     period, total_failures: total,
     causes: (causes || []).map(row => ({ failure_type: String(row.failure_type || "provider_error"), message: String(row.example_message || row.message || ""), http_status: row.http_status == null ? null : Number(row.http_status), occurrences: Number(row.occurrences || 0), first_seen: row.first_seen || null, last_seen: row.last_seen || null })),

@@ -530,6 +530,7 @@ router.get("/analytics", async (req, res) => {
 
 /* ─── USERS ────────────────────────────────────────────────────── */
 router.get("/users/:id/failures", async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   try {
     const user = await User.findById(req.params.id).select("_id");
     if (!user) return res.status(404).json({ error: "User not found" });
@@ -543,6 +544,7 @@ router.get("/users/:id/failures", async (req, res) => {
 });
 
 router.get("/users/:id/failures.csv", async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   try {
     const user = await User.findById(req.params.id).select("_id");
     if (!user) return res.status(404).json({ error: "User not found" });
@@ -559,6 +561,7 @@ router.get("/users/:id/failures.csv", async (req, res) => {
 });
 
 router.get("/users/:id/orders.csv", async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
   try {
     const user = await User.findById(req.params.id).select("_id");
     if (!user) return res.status(404).json({ error: "User not found" });
