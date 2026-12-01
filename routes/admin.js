@@ -529,6 +529,20 @@ router.get("/analytics", async (req, res) => {
 });
 
 /* ─── USERS ────────────────────────────────────────────────────── */
+router.get("/revenue-breakdown", async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  try {
+    const { getRevenueBreakdown } = require("../utils/adminRevenueBreakdown");
+    return res.json(await getRevenueBreakdown(req.query));
+  } catch (error) {
+    if (/^Invalid (analytics date|revenue pagination)$/.test(error.message)) {
+      return res.status(400).json({ error: error.message });
+    }
+    console.error("[Revenue breakdown]", error.code || error.name);
+    return res.status(500).json({ error: "Could not load revenue breakdown" });
+  }
+});
+
 router.get("/users", async (req, res) => {
   try {
     const { q, page = 1, limit = 30, banned } = req.query;

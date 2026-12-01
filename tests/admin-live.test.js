@@ -224,6 +224,7 @@ function adminRouter(dbType, overrides = {}, runtime = {}) {
         ? ({ key: "yesterday", date: "2026-11-22", start: new Date(-86400000), end: new Date(0), timezone: "Asia/Calcutta", label: "Yesterday" })
         : ({ key: "today", date: "2026-11-23", start: new Date(0), end: new Date(86400000), timezone: "Asia/Calcutta", label: "Today" }) };
     if (name === "../utils/orderSuccess") return require("../utils/orderSuccess");
+    if (name === "../utils/adminRevenueBreakdown") return { getRevenueBreakdown: overrides.getRevenueBreakdown };
     if (name === "../utils/pollingMetrics") return { getPollingMetrics: server => String(server._id || server.id) === "poll"
       ? { sampled_cycles: 100, average_cycle_ms: 500, cycles_per_second: 38, scope: "this_process" } : null };
     if (name === "../utils/adminRealtime") return { streamAdminChanges: (req, res) => res.json({ streamed: true }) };
@@ -837,6 +838,31 @@ test("admin event route is behind admin authorization", () => {
   const authIndex = router.stack.findIndex(layer => layer.handle === authorized);
   const streamIndex = router.stack.findIndex(layer => layer.route?.path === "/events");
   assert.ok(authIndex >= 0 && streamIndex > authIndex);
+});
+
+test("revenue breakdown is admin-only, uncached by browsers and validates requests", async () => {
+  let failure = null;
+  const { router, authorized } = adminRouter("mongodb", { getRevenueBreakdown: async query => {
+    if (failure) throw new Error(failure);
+    return { period: query.range, users: [] };
+  } }, { console: { error() {} } });
+  const authIndex = router.stack.findIndex(layer => layer.handle === authorized);
+  const index = router.stack.findIndex(layer => layer.route?.path === "/revenue-breakdown");
+  assert.ok(authIndex >= 0 && index > authIndex);
+  const handler = router.stack[index].route.stack[0].handle;
+  const response = () => ({ code: 200, headers: {},
+    setHeader(key, value) { this.headers[key] = value; },
+    status(code) { this.code = code; return this; }, json(data) { this.data = data; } });
+  const success = response();
+  await handler({ query: { range: "all" } }, success);
+  assert.equal(success.headers["Cache-Control"], "no-store");
+  assert.equal(success.data.period, "all");
+  for (const message of ["Invalid revenue pagination", "Invalid analytics date", "private database failure"]) {
+    failure = message; const res = response();
+    await handler({ query: {} }, res);
+    assert.equal(res.code, message.startsWith("Invalid") ? 400 : 500);
+    if (res.code === 500) assert.equal(res.data.error, "Could not load revenue breakdown");
+  }
 });
 
 for (const dbType of ["mongodb", "mysql"]) {
