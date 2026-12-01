@@ -16,11 +16,31 @@ const TABS = {
 
 function userPeriod(query = {}) {
   const range = String(query.range || "all");
-  if (range === "all") return { key: "all", label: "All time", timezone: DEFAULT_TIMEZONE };
-  if (!["today", "yesterday", "date"].includes(range) || (range === "date" && !query.date)) {
+  if (!["all", "today", "yesterday", "date"].includes(range) || (range === "date" && !query.date)) {
     throw new Error("Invalid analytics date");
   }
-  return resolveAnalyticsPeriod({ range, ...(range === "date" ? { date: query.date } : {}) });
+  const period = range === "all" ? { key: "all", label: "All time", timezone: DEFAULT_TIMEZONE }
+    : resolveAnalyticsPeriod({ range, ...(range === "date" ? { date: query.date } : {}) });
+  const parseTime = (value, end) => {
+    if (value == null || value === "") return null;
+    if (typeof value !== "string" || !/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value)) {
+      if (end && value === "24:00") return 1440;
+      throw new Error("Invalid report time; use HH:MM");
+    }
+    return Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+  };
+  const from = parseTime(query.from_time, false), to = parseTime(query.to_time, true);
+  if (from != null || to != null) {
+    if (range === "all") throw new Error("Invalid time window: choose a day first");
+    if (from != null && to != null && from >= to) throw new Error("Invalid time window: end must follow start");
+    const midnight = period.start.getTime();
+    period.start = new Date(midnight + (from ?? 0) * 60000);
+    period.end = to === 1440 || to == null ? period.end : new Date(midnight + to * 60000);
+    period.time_from = query.from_time || "00:00";
+    period.time_to = query.to_time || "24:00";
+    period.label += " (" + period.time_from + "–" + period.time_to + ")";
+  }
+  return period;
 }
 
 function userScope(userId, period) {

@@ -105,6 +105,7 @@ async function migrateMysql() {
   await ensureMysqlIndex("ProviderApiFailures", "provider_api_failures_server_created", ["server_id", "createdAt"]);
   await ensureMysqlIndex("ProviderApiFailures", "provider_api_failures_created", ["createdAt"]);
   await ensureMysqlIndex("ProviderApiFailures", "provider_api_failures_user", ["user_id"]);
+  await ensureMysqlIndex("ProviderApiFailures", "provider_api_failures_user_created", ["user_id", "createdAt"]);
 }
 
 async function migrateMongo() {

@@ -108,6 +108,34 @@
       border-color: var(--accent);
       color: var(--accent);
     }
+    .diagnostic-toolbar {
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      gap:12px;
+      flex-wrap:wrap;
+      margin-bottom:14px;
+    }
+    .diagnostic-table-wrap { overflow:auto; }
+    .diagnostic-table { width:100%; min-width:650px; border-collapse:collapse; }
+    .diagnostic-table th, .diagnostic-table td { padding:10px 12px; border-bottom:1px solid var(--border); text-align:left; vertical-align:top; font-size:12px; }
+    .diagnostic-table th { color:var(--text-3); font-size:10px; text-transform:uppercase; letter-spacing:.05em; }
+    .diagnostic-table tr:last-child td { border-bottom:0; }
+    .diagnostic-cause { font-weight:700; color:var(--text); }
+    .diagnostic-message { color:var(--text-3); max-width:340px; white-space:normal; overflow-wrap:anywhere; }
+    .diagnostic-state { padding:24px 12px; text-align:center; color:var(--text-3); }
+    .user-time-window[hidden] { display:none; }
+    @media (max-width:600px) {
+      .diagnostic-table { min-width:0; }
+      .diagnostic-table thead { display:none; }
+      .diagnostic-table, .diagnostic-table tbody, .diagnostic-table tr, .diagnostic-table td { display:block; width:100%; box-sizing:border-box; }
+      .diagnostic-table tr { padding:10px 12px; margin-bottom:8px; border:1px solid var(--border); border-radius:10px; background:var(--bg-1); }
+      .diagnostic-table td { display:flex; justify-content:space-between; gap:12px; padding:5px 0; border:0; text-align:right; }
+      .diagnostic-table td::before { content:attr(data-label); color:var(--text-3); font-size:10px; font-weight:700; text-transform:uppercase; text-align:left; }
+      .diagnostic-table td:first-child { display:block; text-align:left; }
+      .diagnostic-table td:first-child::before { display:none; }
+      .diagnostic-message { max-width:62%; }
+    }
   </style>
 </head>
 <body data-admin-route>
@@ -209,9 +237,43 @@
               <option value="yesterday">Yesterday</option><option value="date">Choose date</option>
             </select>
             <input id="user-date" type="date" class="form-input" style="width:auto" aria-label="Select date" hidden onchange="changeUserPeriod()">
+            <div id="user-time-window" class="user-time-window" hidden>
+              <label for="user-from-time" class="text-xs text-muted">From</label>
+              <input id="user-from-time" type="time" class="form-input" aria-label="Start time" onchange="changeUserPeriod()">
+              <label for="user-to-time" class="text-xs text-muted">To</label>
+              <input id="user-to-time" type="time" class="form-input" aria-label="End time" onchange="changeUserPeriod()">
+            </div>
             <button id="user-refresh" class="btn btn-secondary btn-sm" onclick="loadUser()">Refresh</button>
           </div>
-          <div id="user-period-label" class="text-xs text-muted" style="margin-top:8px" role="status"></div>
+          <div id="user-period-label" class="text-xs text-muted" style="margin-top:8px" role="status">Time filters apply to the selected day.</div>
+        </div>
+        <div class="card" style="padding:16px">
+          <div class="diagnostic-toolbar">
+            <div>
+              <h3 style="margin:0;font-size:16px">Recent Number Failures</h3>
+              <div id="failure-subtitle" class="text-xs text-muted" style="margin-top:3px">Grouped by cause for the selected period</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button id="failure-refresh" class="btn btn-secondary btn-sm" onclick="loadUserFailures()">Refresh</button>
+              <button id="failure-csv" class="btn btn-secondary btn-sm" onclick="downloadUserCsv('failures')">Download failure CSV</button>
+              <button id="orders-csv" class="btn btn-secondary btn-sm" onclick="downloadUserCsv('orders')">Download orders CSV</button>
+            </div>
+          </div>
+          <div id="failure-summary" class="text-xs text-muted" style="margin-bottom:10px">Failure diagnostics are retained for up to 90 days.</div>
+          <div class="diagnostic-table-wrap">
+            <table class="diagnostic-table">
+              <thead><tr><th>Cause</th><th>HTTP</th><th>Occurrences</th><th>First seen</th><th>Last seen</th></tr></thead>
+              <tbody id="failure-body"><tr><td colspan="5" class="diagnostic-state">Loading failures...</td></tr></tbody>
+            </table>
+          </div>
+          <h4 style="font-size:13px;margin:18px 0 8px">Recent attempts</h4>
+          <div class="diagnostic-table-wrap">
+            <table class="diagnostic-table">
+              <thead><tr><th>Time</th><th>Service</th><th>Cause / response</th><th>HTTP</th><th>Order ID</th></tr></thead>
+              <tbody id="failure-recent-body"><tr><td colspan="5" class="diagnostic-state">Loading failures...</td></tr></tbody>
+            </table>
+          </div>
+          <div style="text-align:center;padding-top:10px"><button id="failure-load-more" class="btn btn-secondary btn-sm" onclick="loadUserFailures(true)" hidden>Load more failures</button></div>
         </div>
         <!-- Info Grid (Enhanced with Distinct Financial Breakdown) -->
         <div class="info-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px">
@@ -431,6 +493,7 @@
   async function init() {
     if (!await requireAdmin()) return;
     await Promise.all([loadUser(), loadServiceNames(), loadServers()]);
+    await loadUserFailures();
   }
   
   
@@ -441,6 +504,8 @@
   let transactionPage = {}, ordersPage = {};
   let profileGeneration = 0, transactionGeneration = 0, ordersGeneration = 0;
   let transactionsLoading = false, ordersLoading = false;
+  let failureGeneration = 0, failureLoading = false, failurePage = {};
+  let loadedFailures = [];
 
   function safeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -450,18 +515,147 @@
     const range = document.getElementById('user-period').value;
     const query = new URLSearchParams({ range });
     if (range === 'date') query.set('date', document.getElementById('user-date').value);
+    if (range !== 'all') {
+      const from = document.getElementById('user-from-time').value;
+      const to = document.getElementById('user-to-time').value;
+      if (from || to) { query.set('from_time', from); query.set('to_time', to); }
+    }
+    return query;
+  }
+
+  function diagnosticQuery() {
+    const range = document.getElementById('user-period').value;
+    const query = periodQuery();
+    if (range !== 'all') {
+      const from = document.getElementById('user-from-time').value;
+      const to = document.getElementById('user-to-time').value;
+      if (from || to) { query.set('from_time', from); query.set('to_time', to); }
+    }
     return query;
   }
 
   function changeUserPeriod() {
     const date = document.getElementById('user-date');
     date.hidden = document.getElementById('user-period').value !== 'date';
+    document.getElementById('user-time-window').hidden = document.getElementById('user-period').value === 'all';
     if (!date.hidden && !date.value) {
       const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Calcutta', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
       const values = Object.fromEntries(parts.map(p => [p.type, p.value]));
       date.value = `${values.year}-${values.month}-${values.day}`;
     }
-    loadUser();
+    loadUser().then(() => loadUserFailures());
+  }
+
+  function localDateTime(value) {
+    if (!value) return '—';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('en-IN', { timeZone: 'Asia/Calcutta' });
+  }
+
+  function renderFailureData(data, append) {
+    const causes = document.getElementById('failure-body');
+    const recent = document.getElementById('failure-recent-body');
+    const timeLabel = data.period.time_from ? ' · ' + data.period.time_from + '–' + data.period.time_to : '';
+    document.getElementById('failure-subtitle').textContent = data.period.label + timeLabel + ' · grouped by cause';
+    document.getElementById('failure-summary').textContent =
+      Number(data.total_failures || 0).toLocaleString() + ' getNumber failures in the selected period. MongoDB keeps these logs for up to 90 days.';
+    causes.innerHTML = data.causes?.length ? data.causes.map(row => '<tr>' +
+      '<td data-label="Cause"><span class="diagnostic-cause">' + safeHtml(row.failure_type) + '</span><div class="diagnostic-message">' + safeHtml(row.message || 'No provider message saved') + '</div></td>' +
+      '<td data-label="HTTP">' + (row.http_status == null ? '—' : Number(row.http_status)) + '</td>' +
+      '<td data-label="Occurrences"><strong>' + Number(row.occurrences || 0).toLocaleString() + '</strong></td>' +
+      '<td data-label="First seen">' + safeHtml(localDateTime(row.first_seen)) + '</td>' +
+      '<td data-label="Last seen">' + safeHtml(localDateTime(row.last_seen)) + '</td></tr>').join('') :
+      '<tr><td colspan="5" class="diagnostic-state">No number failures in this period.</td></tr>';
+    loadedFailures = append ? loadedFailures.concat(data.recent || []) : (data.recent || []);
+    recent.innerHTML = loadedFailures.length ? loadedFailures.map(row => '<tr>' +
+      '<td data-label="Time">' + safeHtml(localDateTime(row.createdAt)) + '</td>' +
+      '<td data-label="Service">' + safeHtml(row.service || '—') + '<div class="text-xs text-muted">' + safeHtml(row.country || '') + '</div></td>' +
+      '<td data-label="Cause / response"><span class="diagnostic-cause">' + safeHtml(row.failure_type || 'provider_error') + '</span><div class="diagnostic-message">' + safeHtml(row.message || 'No provider message saved') + '</div><div class="text-xs text-muted">Attempts: ' + Number(row.attempts || 1) + (row.request_id ? ' · Request ' + safeHtml(row.request_id) : '') + '</div></td>' +
+      '<td data-label="HTTP">' + (row.http_status == null ? '—' : Number(row.http_status)) + '</td>' +
+      '<td data-label="Order ID" class="mono">' + safeHtml(row.order_id || '—') + '</td></tr>').join('') :
+      '<tr><td colspan="5" class="diagnostic-state">No number failures in this period.</td></tr>';
+    const more = document.getElementById('failure-load-more');
+    more.hidden = !data.has_more;
+    more.disabled = false;
+    more.textContent = 'Load more failures';
+  }
+
+  async function loadUserFailures(append) {
+    append = Boolean(append);
+    if (append && (failureLoading || !failurePage.has_more)) return;
+    if (!append) { failureGeneration++; loadedFailures = []; }
+    const generation = failureGeneration;
+    const query = diagnosticQuery();
+    if (query.has('from_time') !== query.has('to_time')) {
+      document.getElementById('failure-summary').textContent = 'Select both a start and end time, or clear both to use the full selected day.';
+      return;
+    }
+    query.set('limit', '25');
+    query.set('offset', append ? failurePage.next_offset : '0');
+    failureLoading = true;
+    document.getElementById('failure-refresh').disabled = true;
+    document.getElementById('failure-load-more').disabled = true;
+    if (!append) document.getElementById('failure-body').innerHTML = '<tr><td colspan="5" class="diagnostic-state">Loading failure causes…</td></tr>';
+    try {
+      const data = await API.get('/api/admin/users/' + encodeURIComponent(userId) + '/failures?' + query);
+      if (generation !== failureGeneration) return;
+      failurePage = data;
+      renderFailureData(data, append);
+    } catch (error) {
+      if (generation !== failureGeneration) return;
+      if (!append) {
+        const message = safeHtml(error.message || 'Could not load failure diagnostics.');
+        document.getElementById('failure-body').innerHTML = '<tr><td colspan="5" class="diagnostic-state">' + message + '</td></tr>';
+        document.getElementById('failure-recent-body').innerHTML = '<tr><td colspan="5" class="diagnostic-state">' + message + '</td></tr>';
+      }
+      toast('Unable to load number failure details: ' + error.message, 'error');
+    } finally {
+      if (generation === failureGeneration) {
+        failureLoading = false;
+        document.getElementById('failure-refresh').disabled = false;
+        document.getElementById('failure-load-more').disabled = false;
+      }
+    }
+  }
+
+  async function downloadUserCsv(kind) {
+    const query = diagnosticQuery();
+    if (query.has('from_time') !== query.has('to_time')) {
+      toast('Select both a start and end time, or clear both.', 'error');
+      return;
+    }
+    const endpoint = kind === 'failures' ? 'failures.csv' : 'orders.csv';
+    const url = '/api/admin/users/' + encodeURIComponent(userId) + '/' + endpoint + '?' + query;
+    const token = localStorage.getItem('otp_token') || '';
+    let writable;
+    try {
+      const response = await fetch(url, { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+      if (!response.ok) throw new Error((await response.text()).slice(0, 200) || 'Export failed (' + response.status + ')');
+      const disposition = response.headers.get('content-disposition') || '';
+      const filename = disposition.match(/filename="([^"]+)"/i)?.[1] || ('user-' + userId + '-' + kind + '.csv');
+      if (window.showSaveFilePicker && response.body) {
+        const handle = await window.showSaveFilePicker({ suggestedName: filename, types: [{ description: 'CSV file', accept: { 'text/csv': ['.csv'] } }] });
+        writable = await handle.createWritable();
+        const reader = response.body.getReader();
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          await writable.write(chunk.value);
+        }
+        await writable.close();
+      } else {
+        const blob = await response.blob();
+        const link = document.createElement('a');
+        const objectUrl = URL.createObjectURL(blob);
+        link.href = objectUrl; link.download = filename;
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
+      }
+      toast(kind === 'failures' ? 'Failure summary CSV downloaded' : 'Order CSV downloaded', 'success');
+    } catch (error) {
+      if (writable) await writable.abort().catch(() => {});
+      if (error.name !== 'AbortError') toast('CSV download failed: ' + error.message, 'error');
+    }
   }
 
   function updateHistoryButtons() {

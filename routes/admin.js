@@ -529,6 +529,51 @@ router.get("/analytics", async (req, res) => {
 });
 
 /* ─── USERS ────────────────────────────────────────────────────── */
+router.get("/users/:id/failures", async (req, res) => {
+  try {
+    const user = await User.findById(req.params.id).select("_id");
+    if (!user) return res.status(404).json({ error: "User not found" });
+    const { failureBreakdown } = require("../utils/adminUserDiagnostics");
+    return res.json(await failureBreakdown({ ProviderApiFailure, userId: req.params.id, query: req.query }));
+  } catch (error) {
+    if (/^Invalid /.test(error.message)) return res.status(400).json({ error: error.message });
+    console.error("[Admin user failures]", error.code || error.name);
+    return res.status(500).json({ error: "Unable to load user number failures" });
+  }
+});
+
+router.get("/users/:id/failures.csv", async (req, res) => {
+  try {
+    const user = await User.findById(req.params.id).select("_id");
+    if (!user) return res.status(404).json({ error: "User not found" });
+    const { streamFailureCsv } = require("../utils/adminUserDiagnostics");
+    return await streamFailureCsv({ ProviderApiFailure, userId: req.params.id, query: req.query, res });
+  } catch (error) {
+    if (!res.headersSent && /^Invalid /.test(error.message)) return res.status(400).json({ error: error.message });
+    if (!res.headersSent) {
+      console.error("[Admin user failure CSV]", error.code || error.name);
+      return res.status(500).json({ error: "Unable to export user number failures" });
+    }
+    return res.end();
+  }
+});
+
+router.get("/users/:id/orders.csv", async (req, res) => {
+  try {
+    const user = await User.findById(req.params.id).select("_id");
+    if (!user) return res.status(404).json({ error: "User not found" });
+    const { streamOrdersCsv } = require("../utils/adminUserDiagnostics");
+    return await streamOrdersCsv({ Order, userId: req.params.id, query: req.query, res });
+  } catch (error) {
+    if (!res.headersSent && /^Invalid /.test(error.message)) return res.status(400).json({ error: error.message });
+    if (!res.headersSent) {
+      console.error("[Admin user order CSV]", error.code || error.name);
+      return res.status(500).json({ error: "Unable to export user orders" });
+    }
+    return res.end();
+  }
+});
+
 router.get("/revenue-breakdown", async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try {

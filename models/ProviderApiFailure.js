@@ -22,6 +22,7 @@ if (DB_TYPE === "mysql") {
     { fields: ["server_id", "createdAt"] },
     { fields: ["createdAt"] },
     { fields: ["user_id"] },
+    { fields: ["user_id", "createdAt"] },
   ] });
   applyMongooseShims(ProviderApiFailure);
 } else {
@@ -42,6 +43,7 @@ if (DB_TYPE === "mysql") {
   schema.index({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 90 });
   schema.index({ action: 1, createdAt: -1 });
   schema.index({ server_id: 1, createdAt: -1 });
+  schema.index({ user_id: 1, createdAt: -1 }, { name: "idx_provider_api_failures_user_created" });
   ProviderApiFailure = mongoose.model("ProviderApiFailure", schema);
 }
 

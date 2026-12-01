@@ -225,6 +225,7 @@ function adminRouter(dbType, overrides = {}, runtime = {}) {
         : ({ key: "today", date: "2026-11-23", start: new Date(0), end: new Date(86400000), timezone: "Asia/Calcutta", label: "Today" }) };
     if (name === "../utils/orderSuccess") return require("../utils/orderSuccess");
     if (name === "../utils/adminRevenueBreakdown") return { getRevenueBreakdown: overrides.getRevenueBreakdown };
+    if (name === "../utils/adminUserDiagnostics") return overrides.adminUserDiagnostics || {};
     if (name === "../utils/pollingMetrics") return { getPollingMetrics: server => String(server._id || server.id) === "poll"
       ? { sampled_cycles: 100, average_cycle_ms: 500, cycles_per_second: 38, scope: "this_process" } : null };
     if (name === "../utils/adminRealtime") return { streamAdminChanges: (req, res) => res.json({ streamed: true }) };
@@ -838,6 +839,40 @@ test("admin event route is behind admin authorization", () => {
   const authIndex = router.stack.findIndex(layer => layer.handle === authorized);
   const streamIndex = router.stack.findIndex(layer => layer.route?.path === "/events");
   assert.ok(authIndex >= 0 && streamIndex > authIndex);
+});
+
+test("user failure and CSV routes enforce admin middleware, user ownership scope and filter validation", async () => {
+  const userId = "6b0d3e0b585d2f7ddf7d9933";
+  const calls = [];
+  const adminUserDiagnostics = {
+    async failureBreakdown(input) { calls.push(["failures", input]); if (input.query.from_time === "bad") throw new Error("Invalid from time"); return { total_failures: 1, recent: [] }; },
+    async streamFailureCsv(input) { calls.push(["failure-csv", input]); input.res.setHeader("Content-Type", "text/csv"); input.res.end(); },
+    async streamOrdersCsv(input) { calls.push(["orders-csv", input]); input.res.setHeader("Content-Type", "text/csv"); input.res.end(); },
+  };
+  const user = { findById: () => ({ select: async () => ({ _id: userId }) }) };
+  const { router, authorized } = adminRouter("mongodb", { User: user, adminUserDiagnostics });
+  const response = () => ({ statusCode: 200, headers: {}, status(code) { this.statusCode = code; return this; }, json(data) { this.body = data; return this; },
+    setHeader(key, value) { this.headers[key] = value; }, end() { this.ended = true; } });
+  const invoke = async (routePath, query = {}) => {
+    const route = router.stack.find(layer => layer.route?.path === routePath);
+    assert.ok(route);
+    const authIndex = router.stack.findIndex(layer => layer.handle === authorized);
+    assert.ok(router.stack.indexOf(route) > authIndex);
+    const res = response();
+    await route.route.stack[0].handle({ params: { id: userId }, query }, res);
+    return res;
+  };
+  const failures = await invoke("/users/:id/failures", { range: "today", from_time: "09:00", to_time: "10:00" });
+  assert.equal(failures.statusCode, 200);
+  assert.equal(calls[0][1].userId, userId);
+  assert.equal(calls[0][1].query.from_time, "09:00");
+  const bad = await invoke("/users/:id/failures", { from_time: "bad" });
+  assert.equal(bad.statusCode, 400);
+  const failureCsv = await invoke("/users/:id/failures.csv", { range: "yesterday" });
+  const ordersCsv = await invoke("/users/:id/orders.csv", { range: "date", date: "2026-11-30" });
+  assert.equal(failureCsv.headers["Content-Type"], "text/csv");
+  assert.equal(ordersCsv.headers["Content-Type"], "text/csv");
+  assert.deepEqual(calls.slice(-2).map(([name]) => name), ["failure-csv", "orders-csv"]);
 });
 
 test("revenue breakdown is admin-only, uncached by browsers and validates requests", async () => {

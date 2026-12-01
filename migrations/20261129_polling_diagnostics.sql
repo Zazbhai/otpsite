@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS `ProviderApiFailures` (
   KEY `provider_api_failures_action_created` (`action`, `createdAt`),
   KEY `provider_api_failures_server_created` (`server_id`, `createdAt`),
   KEY `provider_api_failures_created` (`createdAt`),
-  KEY `provider_api_failures_user` (`user_id`)
+  KEY `provider_api_failures_user` (`user_id`),
+  KEY `provider_api_failures_user_created` (`user_id`, `createdAt`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `ProviderPollFailures` (
