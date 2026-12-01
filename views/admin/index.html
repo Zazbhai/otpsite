@@ -465,11 +465,14 @@
   <section class="modal revenue-breakdown-modal" role="document">
     <div class="modal-header">
       <div><h3 id="revenue-breakdown-title">Revenue breakdown</h3><p id="revenue-breakdown-period" class="text-xs text-muted" style="margin:4px 0 0">Selected period</p></div>
-      <button type="button" class="modal-close" aria-label="Close revenue breakdown" onclick="closeRevenueBreakdown()">&#10005;</button>
+      <div style="display:flex;align-items:center;gap:8px">
+        <button type="button" id="revenue-breakdown-refresh-top" class="btn btn-secondary btn-sm" onclick="loadRevenueBreakdown()">Refresh</button>
+        <button type="button" class="modal-close" aria-label="Close revenue breakdown" onclick="closeRevenueBreakdown()">&#10005;</button>
+      </div>
     </div>
     <div id="revenue-breakdown-summary" class="revenue-breakdown-summary"></div>
     <div id="revenue-breakdown-content" class="revenue-breakdown-scroll" aria-busy="false"><div class="revenue-breakdown-state" role="status">Loading revenue details...</div></div>
-    <p id="revenue-breakdown-note" class="revenue-breakdown-note">Spending counts customer charges for orders purchased in the selected period with an OTP received. Active orders and their value are shown separately; an active order may already have a received OTP. Current balance is the user's balance now. Provider costs are not deducted. Revenue totals may be cached for up to 10 seconds.</p>
+    <p id="revenue-breakdown-note" class="revenue-breakdown-note">Refreshes automatically every 15 seconds while this popup is open. Spending counts customer charges for orders purchased in the selected period with an OTP received. Active orders and their value are shown separately; an active order may already have a received OTP. Current balance is the user's balance now. Provider costs are not deducted. Revenue totals may be cached for up to 10 seconds.</p>
     <div class="revenue-breakdown-footer">
       <span id="revenue-breakdown-page" class="text-xs text-muted"></span>
       <button type="button" id="revenue-breakdown-refresh" class="btn btn-secondary btn-sm" onclick="loadRevenueBreakdown()">Refresh</button>
@@ -494,6 +497,7 @@
   let revenueBreakdownPeriod = null;
   let revenueBreakdownSavedOverflow = "";
   let revenueBreakdownBackground = [];
+  let revenueBreakdownRefreshTimer = null;
 
   async function init() {
     const ok = await requireAdmin();
@@ -502,7 +506,10 @@
     document.body.style.visibility = "visible";
     document.body.style.opacity = "1";
     await loadStats();
-    subscribeAdminUpdates(() => loadStats(true));
+    subscribeAdminUpdates(async () => {
+      await loadStats(true);
+      if (document.getElementById("revenue-breakdown-modal")?.classList.contains("open")) loadRevenueBreakdown();
+    });
   }
 
   async function loadStats(silent = false) {
@@ -615,6 +622,7 @@
     content.setAttribute("aria-busy", "true");
     content.innerHTML = '<div class="revenue-breakdown-state" role="status">Loading revenue details...</div>';
     document.getElementById("revenue-breakdown-refresh").disabled = true;
+    document.getElementById("revenue-breakdown-refresh-top").disabled = true;
     document.getElementById("revenue-breakdown-prev").disabled = true;
     document.getElementById("revenue-breakdown-next").disabled = true;
     try {
@@ -632,6 +640,7 @@
       if (request === revenueBreakdownRequest) {
         content.setAttribute("aria-busy", "false");
         document.getElementById("revenue-breakdown-refresh").disabled = false;
+        document.getElementById("revenue-breakdown-refresh-top").disabled = false;
       }
     }
   }
@@ -652,6 +661,13 @@
     modal.setAttribute("aria-hidden", "false");
     openModal("revenue-breakdown-modal");
     loadRevenueBreakdown();
+    clearInterval(revenueBreakdownRefreshTimer);
+    revenueBreakdownRefreshTimer = setInterval(() => {
+      const content = document.getElementById("revenue-breakdown-content");
+      if (modal.classList.contains("open") && content.getAttribute("aria-busy") !== "true") {
+        loadRevenueBreakdown();
+      }
+    }, 15000);
     modal.querySelector(".modal-close").focus();
   };
   window.closeRevenueBreakdown = function() {
@@ -659,6 +675,8 @@
     if (modal.getAttribute("aria-hidden") === "true") return;
     revenueBreakdownRequest++;
     revenueBreakdownPeriod = null;
+    clearInterval(revenueBreakdownRefreshTimer);
+    revenueBreakdownRefreshTimer = null;
     revenueBreakdownBackground.forEach(({ element, inert }) => { element.inert = inert; });
     document.body.style.overflow = revenueBreakdownSavedOverflow;
     revenueBreakdownLastFocus?.focus?.();
