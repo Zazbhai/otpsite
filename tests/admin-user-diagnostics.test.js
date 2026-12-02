@@ -127,7 +127,9 @@ for (const dbType of ["mongodb", "mysql"]) {
     assert.equal(range.end.toISOString(), "2026-12-01T07:45:00.000Z");
     assert.equal(range.time_from, "12:30");
     assert.equal(range.time_to, "13:15");
-    assert.equal(api.userPeriod({ range: "yesterday" }).date, "2026-11-30");
+    const today = api.userPeriod({ range: "today" }).date;
+    const expectedYesterday = new Date(Date.parse(today + "T00:00:00Z") - 86400000).toISOString().slice(0, 10);
+    assert.equal(api.userPeriod({ range: "yesterday" }).date, expectedYesterday);
     assert.throws(() => api.userPeriod(request({ from_time: "13:15", to_time: "12:30" })), /Time window must end/);
     assert.throws(() => api.userPeriod(request({ from_time: "bad", to_time: "13:30" })), /Invalid from time/);
     assert.throws(() => api.userPeriod({ range: "all", from_time: "10:00", to_time: "11:00" }), /selected day/);

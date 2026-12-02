@@ -275,6 +275,7 @@
     .revenue-breakdown-user a:hover { color: var(--primary); text-decoration: underline; }
     .revenue-breakdown-user small { display: block; color: var(--on-surface-variant); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 230px; }
     .revenue-breakdown-state { padding: 28px 14px; color: var(--on-surface-variant); text-align: center; }
+    .revenue-breakdown-scroll.refreshing { opacity: .76; }
     .revenue-breakdown-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
     .revenue-breakdown-footer .btn { min-height: 44px; }
     @media (max-width: 600px) {
@@ -472,7 +473,7 @@
     </div>
     <div id="revenue-breakdown-summary" class="revenue-breakdown-summary"></div>
     <div id="revenue-breakdown-content" class="revenue-breakdown-scroll" aria-busy="false"><div class="revenue-breakdown-state" role="status">Loading revenue details...</div></div>
-    <p id="revenue-breakdown-note" class="revenue-breakdown-note">Refreshes automatically every 15 seconds while this popup is open. Spending counts customer charges for orders purchased in the selected period with an OTP received. Active orders and their value are shown separately; an active order may already have a received OTP. Current balance is the user's balance now. Provider costs are not deducted. Revenue totals may be cached for up to 10 seconds.</p>
+    <p id="revenue-breakdown-note" class="revenue-breakdown-note">Refreshes automatically every 15 seconds while this popup is open. OTP ratio is orders with a saved OTP divided by all orders. OTP success rate is completed OTP orders divided by orders with a saved OTP; active multi-OTP orders may have received an OTP without being completed. Spending counts customer charges for orders purchased in the selected period with an OTP received. Current balance is the user's balance now. Provider costs are not deducted. Revenue totals may be cached for up to 10 seconds.</p>
     <div class="revenue-breakdown-footer">
       <span id="revenue-breakdown-page" class="text-xs text-muted"></span>
       <button type="button" id="revenue-breakdown-refresh" class="btn btn-secondary btn-sm" onclick="loadRevenueBreakdown()">Refresh</button>
@@ -576,7 +577,98 @@
   function revenueBreakdownMoney(value) {
     return typeof fmtMoney === "function" ? fmtMoney(Number(value || 0)) : "₹" + Number(value || 0).toFixed(2);
   }
-  function renderRevenueBreakdown(data) {
+  const revenueBreakdownColumns = ["User", "Current balance", "All orders", "Orders with OTP", "OTP ratio", "OTP success rate", "Completed OTP orders", "Active orders", "Active value", "Successfully spent", "Average/order", "Share"];
+  function ensureRevenueBreakdownTable(content) {
+    let table = content.querySelector(".revenue-breakdown-table");
+    if (table) return table.tBodies[0];
+    content.replaceChildren();
+    table = document.createElement("table");
+    table.className = "revenue-breakdown-table";
+    table.setAttribute("aria-label", "Revenue and OTP performance by user");
+    const head = document.createElement("thead");
+    const header = document.createElement("tr");
+    for (const label of revenueBreakdownColumns) {
+      const cell = document.createElement("th");
+      cell.scope = "col";
+      cell.textContent = label;
+      header.appendChild(cell);
+    }
+    head.appendChild(header);
+    const body = document.createElement("tbody");
+    table.append(head, body);
+    const note = document.createElement("p");
+    note.className = "text-xs text-muted";
+    note.style.margin = "8px 4px 0";
+    note.textContent = "OTP ratio = orders with a saved OTP / all orders. OTP success rate = completed OTP orders / orders with a saved OTP.";
+    content.append(table, note);
+    return body;
+  }
+  function updateRevenueBreakdownRow(row, user) {
+    if (!row.cells.length) {
+      for (let index = 0; index < revenueBreakdownColumns.length; index++) {
+        const cell = document.createElement("td");
+        if (index === 0) cell.className = "revenue-breakdown-user";
+        if ([1, 8, 9, 10].includes(index)) cell.classList.add("money");
+        row.appendChild(cell);
+      }
+    }
+    const name = user.username || user.display_name || "Unavailable user";
+    const account = user.email || (user.user_exists ? user.display_name : "User record unavailable") || "";
+    const identityCell = row.cells[0];
+    let identity = identityCell.firstElementChild;
+    const tag = user.user_exists ? "A" : "STRONG";
+    if (!identity || identity.tagName !== tag) {
+      identityCell.replaceChildren();
+      identity = document.createElement(user.user_exists ? "a" : "strong");
+      identityCell.append(identity, document.createElement("small"));
+    }
+    identity.textContent = name;
+    if (user.user_exists) identity.href = "/admin/users/" + encodeURIComponent(String(user.user_id));
+    identityCell.querySelector("small").textContent = account;
+    const values = [
+      user.current_balance == null ? "Unavailable" : revenueBreakdownMoney(user.current_balance),
+      Number(user.total_orders || 0).toLocaleString(),
+      Number(user.otp_orders || 0).toLocaleString(),
+      (Number(user.otp_ratio || 0) * 100).toFixed(1) + "%",
+      user.otp_orders ? (Number(user.otp_success_rate || 0) * 100).toFixed(1) + "%" : "—",
+      Number(user.completed_otp_orders || 0).toLocaleString(),
+      Number(user.active_orders || 0).toLocaleString(),
+      revenueBreakdownMoney(user.active_value),
+      revenueBreakdownMoney(user.successful_spent),
+      revenueBreakdownMoney(user.average_spent),
+      (Number(user.revenue_share || 0) * 100).toFixed(1) + "%",
+    ];
+    values.forEach((value, index) => {
+      const cell = row.cells[index + 1];
+      cell.dataset.label = revenueBreakdownColumns[index + 1];
+      cell.textContent = value;
+    });
+  }
+  function updateRevenueBreakdownRows(content, users) {
+    const body = ensureRevenueBreakdownTable(content);
+    [...body.rows].filter(row => !row.dataset.userId).forEach(row => row.remove());
+    const existing = new Map([...body.rows].map(row => [row.dataset.userId, row]));
+    if (!users.length) {
+      body.replaceChildren();
+      const row = document.createElement("tr"), cell = document.createElement("td");
+      cell.className = "revenue-breakdown-state";
+      cell.colSpan = revenueBreakdownColumns.length;
+      cell.textContent = "No orders in this period.";
+      row.appendChild(cell);
+      body.appendChild(row);
+    } else {
+      users.forEach((user, index) => {
+        const id = String(user.user_id || "");
+        let row = existing.get(id);
+        if (!row) { row = document.createElement("tr"); row.dataset.userId = id; }
+        updateRevenueBreakdownRow(row, user);
+        if (body.rows[index] !== row) body.insertBefore(row, body.rows[index] || null);
+        existing.delete(id);
+      });
+      existing.forEach(row => row.remove());
+    }
+  }
+  function renderRevenueBreakdown(data, resetScroll = false) {
     revenueBreakdownPage = data.page;
     const summary = document.getElementById("revenue-breakdown-summary");
     const content = document.getElementById("revenue-breakdown-content");
@@ -585,62 +677,80 @@
     const next = document.getElementById("revenue-breakdown-next");
     const period = data.period?.label || dashboardRange;
     document.getElementById("revenue-breakdown-period").textContent = period + " · balances refreshed " + new Date(data.balances_as_of).toLocaleTimeString();
-    summary.innerHTML = [
+    const summaryItems = [
       ["Users with successful orders", Number(data.summary?.users || 0).toLocaleString()],
+      ["All orders", Number(data.summary?.total_orders || 0).toLocaleString()],
+      ["Orders with OTP", Number(data.summary?.otp_orders || 0).toLocaleString()],
+      ["OTP ratio · OTP orders / all", (Number(data.summary?.otp_ratio || 0) * 100).toFixed(1) + "%"],
+      ["OTP success · completed / OTP", data.summary?.otp_orders ? (Number(data.summary?.otp_success_rate || 0) * 100).toFixed(1) + "%" : "—"],
       ["Successfully spent", revenueBreakdownMoney(data.summary?.successful_spent)],
-      ["Successful orders", Number(data.summary?.successful_orders || 0).toLocaleString()],
+      ["Completed OTP orders", Number(data.summary?.completed_otp_orders || 0).toLocaleString()],
       ["Active orders", Number(data.summary?.active_orders || 0).toLocaleString()],
       ["Active order value", revenueBreakdownMoney(data.summary?.active_value)],
-    ].map(([label, value]) => '<div class="revenue-breakdown-summary-item"><span>' + label + '</span><strong>' + value + '</strong></div>').join("");
-    if (!data.users?.length) {
-      content.innerHTML = '<div class="revenue-breakdown-state">No successful OTP orders in this period.</div>';
-    } else {
-      const rows = data.users.map(user => {
-        const name = user.username || user.display_name || "Unavailable user";
-        const account = revenueBreakdownEscape(user.email || (user.user_exists ? user.display_name : "User record unavailable") || "");
-        const link = user.user_exists ? '<a href="/admin/users/' + encodeURIComponent(user.user_id) + '">' + revenueBreakdownEscape(name) + '</a>' : '<strong>' + revenueBreakdownEscape(name) + '</strong>';
-        return '<tr><td class="revenue-breakdown-user">' + link + '<small>' + account + '</small></td>' +
-          '<td data-label="Current balance" class="money">' + (user.current_balance == null ? "Unavailable" : revenueBreakdownMoney(user.current_balance)) + '</td>' +
-          '<td data-label="Active orders">' + Number(user.active_orders || 0).toLocaleString() + '</td>' +
-          '<td data-label="Active value" class="money">' + revenueBreakdownMoney(user.active_value) + '</td>' +
-          '<td data-label="Successfully spent" class="money">' + revenueBreakdownMoney(user.successful_spent) + '</td>' +
-          '<td data-label="Successful orders">' + Number(user.successful_orders || 0).toLocaleString() + '</td>' +
-          '<td data-label="Average/order">' + revenueBreakdownMoney(user.average_spent) + '</td>' +
-          '<td data-label="Revenue share">' + (Number(user.revenue_share || 0) * 100).toFixed(1) + '%</td></tr>';
-      }).join("");
-      content.innerHTML = '<table class="revenue-breakdown-table" aria-label="Revenue by user"><thead><tr><th scope="col">User</th><th scope="col">Current balance</th><th scope="col">Active orders</th><th scope="col">Active value</th><th scope="col">Successfully spent</th><th scope="col">Successful orders</th><th scope="col">Average/order</th><th scope="col">Share</th></tr></thead><tbody>' + rows + '</tbody></table>';
-    }
+    ];
+    const summaryByLabel = new Map([...summary.children].map(item => [item.dataset.summaryLabel, item]));
+    summaryItems.forEach(([label, value], index) => {
+      let item = summaryByLabel.get(label);
+      if (!item) {
+        item = document.createElement("div");
+        item.className = "revenue-breakdown-summary-item";
+        item.dataset.summaryLabel = label;
+        item.append(document.createElement("span"), document.createElement("strong"));
+      }
+      item.children[0].textContent = label;
+      item.children[1].textContent = value;
+      if (summary.children[index] !== item) summary.insertBefore(item, summary.children[index] || null);
+      summaryByLabel.delete(label);
+    });
+    summaryByLabel.forEach(item => item.remove());
+    updateRevenueBreakdownRows(content, data.users || []);
+    content.dataset.loaded = "true";
+    content.dataset.page = String(data.page);
+    content.dataset.pages = String(data.pages);
     pageLabel.textContent = data.pages > 1 ? "Page " + data.page + " of " + data.pages : Number(data.total || 0).toLocaleString() + " users";
     previous.disabled = data.page <= 1;
     next.disabled = data.page >= data.pages;
-    content.scrollTop = 0;
+    if (resetScroll) content.scrollTop = 0;
   }
-  async function loadRevenueBreakdown() {
+  async function loadRevenueBreakdown(targetPage, resetScroll = false) {
     if (!revenueBreakdownPeriod) return;
     const request = ++revenueBreakdownRequest;
     const content = document.getElementById("revenue-breakdown-content");
+    const hasLoadedData = content.dataset.loaded === "true";
     content.setAttribute("aria-busy", "true");
-    content.innerHTML = '<div class="revenue-breakdown-state" role="status">Loading revenue details...</div>';
+    if (hasLoadedData) content.classList.add("refreshing");
+    else content.innerHTML = '<div class="revenue-breakdown-state" role="status">Loading revenue details...</div>';
     document.getElementById("revenue-breakdown-refresh").disabled = true;
     document.getElementById("revenue-breakdown-refresh-top").disabled = true;
     document.getElementById("revenue-breakdown-prev").disabled = true;
     document.getElementById("revenue-breakdown-next").disabled = true;
     try {
-      const params = new URLSearchParams({ range: revenueBreakdownPeriod.range, page: String(revenueBreakdownPage), limit: "25" });
+      const params = new URLSearchParams({ range: revenueBreakdownPeriod.range, page: String(targetPage || revenueBreakdownPage), limit: "25" });
       if (revenueBreakdownPeriod.date) params.set("date", revenueBreakdownPeriod.date);
       const data = await API.get("/api/admin/revenue-breakdown?" + params.toString());
       if (request !== revenueBreakdownRequest) return;
-      renderRevenueBreakdown(data);
+      revenueBreakdownPage = data.page;
+      renderRevenueBreakdown(data, resetScroll);
     } catch (error) {
       if (request !== revenueBreakdownRequest) return;
-      document.getElementById("revenue-breakdown-summary").replaceChildren();
-      content.innerHTML = '<div class="revenue-breakdown-state" role="alert" style="color:var(--danger)">Could not load revenue details. ' + revenueBreakdownEscape(error.message || "Try again.") + '</div>';
-      document.getElementById("revenue-breakdown-page").textContent = "";
+      if (hasLoadedData) {
+        if (content.dataset.page) revenueBreakdownPage = Number(content.dataset.page) || 1;
+        const periodLabel = document.getElementById("revenue-breakdown-period");
+        periodLabel.textContent = periodLabel.textContent.split(" · Refresh failed")[0] + " · Refresh failed; showing last loaded data";
+      } else {
+        content.innerHTML = '<div class="revenue-breakdown-state" role="alert" style="color:var(--danger)">Could not load revenue details. ' + revenueBreakdownEscape(error.message || "Try again.") + '</div>';
+        document.getElementById("revenue-breakdown-page").textContent = "";
+      }
     } finally {
       if (request === revenueBreakdownRequest) {
         content.setAttribute("aria-busy", "false");
+        content.classList.remove("refreshing");
         document.getElementById("revenue-breakdown-refresh").disabled = false;
         document.getElementById("revenue-breakdown-refresh-top").disabled = false;
+        if (content.dataset.loaded === "true") {
+          document.getElementById("revenue-breakdown-prev").disabled = Number(content.dataset.page) <= 1;
+          document.getElementById("revenue-breakdown-next").disabled = Number(content.dataset.page) >= Number(content.dataset.pages);
+        }
       }
     }
   }
@@ -650,9 +760,11 @@
     revenueBreakdownPeriod = { ...revenueCardPeriod };
     revenueBreakdownPage = 1;
     const modal = document.getElementById("revenue-breakdown-modal");
-    document.getElementById("revenue-breakdown-summary").replaceChildren();
-    document.getElementById("revenue-breakdown-page").textContent = "";
-    document.getElementById("revenue-breakdown-period").textContent = revenueBreakdownPeriod.label;
+    if (document.getElementById("revenue-breakdown-content").dataset.loaded !== "true") {
+      document.getElementById("revenue-breakdown-summary").replaceChildren();
+      document.getElementById("revenue-breakdown-page").textContent = "";
+      document.getElementById("revenue-breakdown-period").textContent = revenueBreakdownPeriod.label;
+    }
     modal.querySelector(".modal").scrollTop = 0;
     revenueBreakdownSavedOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -697,8 +809,7 @@
   window.changeRevenueBreakdownPage = function(delta) {
     const nextPage = revenueBreakdownPage + Number(delta || 0);
     if (nextPage < 1) return;
-    revenueBreakdownPage = nextPage;
-    loadRevenueBreakdown();
+    loadRevenueBreakdown(nextPage, true);
   };
 
   function renderTopOtpBuyers(rows) {

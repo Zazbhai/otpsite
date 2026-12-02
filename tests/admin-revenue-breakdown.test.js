@@ -50,17 +50,32 @@ function fixture(dbType = "mongodb", extra = {}) {
     { id: ids[0], _id: ids[0], username: "alice", email: "alice@example.test", balance: 100 },
     { id: ids[1], _id: ids[1], username: "bob", email: "bob@example.test", balance: 4.75 },
   ];
-  async function group(where, active = false) {
+  function hasOtp(row) {
+    const history = Array.isArray(row.all_otps) ? row.all_otps : (() => {
+      try { return JSON.parse(row.all_otps || "[]"); } catch { return []; }
+    })();
+    return Boolean(String(row.otp || "").trim() || history.some(value => String(value || "").trim()));
+  }
+  async function group(where, kind = "otp") {
     builds++;
     if (extra.gate) await extra.gate;
     if (fail) throw new Error("database unavailable");
     const grouped = new Map();
     for (const row of orders.filter(dbType === "mysql" ? row => matchesSql(row, where) : sift(where))) {
-      if (active && row.status !== "active") continue;
+      if (kind === "otp" && !hasOtp(row)) continue;
       const current = grouped.get(row.user_id) || { _id: row.user_id, user_id: row.user_id,
-        successful_spent: 0, successful_orders: 0, active_value: 0, active_orders: 0 };
-      if (active) { current.active_value += row.cost; current.active_orders++; }
-      else { current.successful_spent += row.cost; current.successful_orders++; }
+        successful_spent: 0, successful_orders: 0, total_orders: 0, otp_orders: 0,
+        completed_otp_orders: 0, active_value: 0, active_orders: 0 };
+      if (kind === "otp") {
+        current.successful_spent += row.cost; current.successful_orders++;
+        if (row.status === "completed") current.completed_otp_orders++;
+      }
+      else {
+        current.total_orders++;
+        if (hasOtp(row)) current.otp_orders++;
+        if (hasOtp(row) && row.status === "completed") current.completed_otp_orders++;
+        if (row.status === "active") { current.active_value += row.cost; current.active_orders++; }
+      }
       grouped.set(row.user_id, current);
     }
     return [...grouped.values()];
@@ -68,11 +83,12 @@ function fixture(dbType = "mongodb", extra = {}) {
   const Order = dbType === "mysql" ? { findAll(options) {
     assert.equal(options.raw, true);
     assert.equal(options.group[0], "user_id");
-    const active = options.where[Op.and].some(part => part.status === "active");
-    return group(options.where, active);
+    const aliases = options.attributes.filter(Array.isArray).map(attribute => attribute[1]);
+    const otp = !aliases.includes("total_orders");
+    return group(options.where, otp ? "otp" : "all");
   } } : { aggregate(pipeline) { return { option(options) {
     assert.equal(options.maxTimeMS, 15000);
-    return group(pipeline[0].$match, pipeline[0].$match.status === "active");
+    return group(pipeline[0].$match, pipeline[1].$group.total_orders ? "all" : "otp");
   } }; } };
   const User = dbType === "mysql" ? { findAll(options) {
     assert.deepEqual(Array.from(options.attributes), ["id", "username", "display_name", "email", "balance"]);
@@ -108,10 +124,19 @@ for (const dbType of ["mongodb", "mysql"]) {
     assert.equal(data.summary.active_users, 3);
     assert.equal(data.summary.active_orders, 3);
     assert.equal(data.summary.active_value, 19.875);
+    assert.equal(data.summary.total_orders, 8);
+    assert.equal(data.summary.otp_orders, 4);
+    assert.equal(data.summary.completed_otp_orders, 3);
+    assert.equal(data.summary.otp_ratio, 0.5);
+    assert.equal(data.summary.otp_success_rate, 0.75);
     assert.equal(data.users[0].username, "bob");
     assert.equal(data.users[1].successful_orders, 2, "active orders with OTPs are successful");
     assert.equal(data.users[1].active_orders, 1, "OTP-received orders can remain active");
     assert.equal(data.users[1].active_value, 5.125);
+    assert.equal(data.users[1].total_orders, 3);
+    assert.equal(data.users[1].otp_orders, 2);
+    assert.equal(data.users[1].otp_ratio, 2 / 3);
+    assert.equal(data.users[1].otp_success_rate, 0.5);
     assert.equal(data.users[1].average_spent, 7.6875);
     assert.equal(data.users[1].current_balance, 100);
     assert.equal(data.users[2].user_exists, false);
@@ -119,6 +144,9 @@ for (const dbType of ["mongodb", "mysql"]) {
     assert.equal(data.users[3].successful_orders, 0, "active-only users stay visible in the breakdown");
     assert.equal(data.users[3].active_orders, 1);
     assert.equal(data.users[3].active_value, 8.75);
+    assert.equal(data.users[3].total_orders, 1);
+    assert.equal(data.users[3].otp_ratio, 0);
+    assert.equal(data.users[3].otp_success_rate, 0);
     assert.ok(Math.abs(data.users.reduce((sum, user) => sum + user.revenue_share, 0) - 1) < 1e-12);
   });
   test(dbType + ": periods use purchase date and India midnight boundaries", async () => {

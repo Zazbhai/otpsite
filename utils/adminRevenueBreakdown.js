@@ -11,35 +11,47 @@ const pending = new Map();
 const money = value => Math.round((Number(value) || 0) * 10000) / 10000;
 
 async function buildSnapshot(period) {
-  let grouped, activeGrouped;
+  let grouped, orderGrouped;
   if (DB_TYPE === "mysql") {
-    const { Op, fn, col } = require("sequelize");
+    const { Op, fn, col, literal } = require("sequelize");
     const dates = period.key === "all" ? {}
       : { createdAt: { [Op.gte]: period.start, [Op.lt]: period.end } };
-    [grouped, activeGrouped] = await Promise.all([
+    [grouped, orderGrouped] = await Promise.all([
       Order.findAll({
         where: { [Op.and]: [mysqlOrderSuccessFilter(Op), dates] },
         attributes: ["user_id", [fn("SUM", col("cost")), "successful_spent"],
-          [fn("COUNT", col("id")), "successful_orders"]],
+          [fn("COUNT", col("id")), "successful_orders"],
+          [literal("SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END)"), "completed_otp_orders"]],
         group: ["user_id"], raw: true,
       }),
       Order.findAll({
-        where: { [Op.and]: [{ status: "active" }, dates] },
-        attributes: ["user_id", [fn("SUM", col("cost")), "active_value"],
-          [fn("COUNT", col("id")), "active_orders"]],
+        where: dates,
+        attributes: ["user_id", [fn("COUNT", col("id")), "total_orders"],
+          [literal("SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END)"), "active_orders"],
+          [literal("SUM(CASE WHEN status = 'active' THEN cost ELSE 0 END)"), "active_value"]],
         group: ["user_id"], raw: true,
       }),
     ]);
   } else {
     const dates = period.key === "all" ? {} : { createdAt: { $gte: period.start, $lt: period.end } };
-    [grouped, activeGrouped] = await Promise.all([
+    [grouped, orderGrouped] = await Promise.all([
       Order.aggregate([
         { $match: { ...mongoOrderSuccessFilter(), ...dates } },
-        { $group: { _id: "$user_id", successful_spent: { $sum: "$cost" }, successful_orders: { $sum: 1 } } },
+        { $group: {
+          _id: "$user_id",
+          successful_spent: { $sum: "$cost" },
+          successful_orders: { $sum: 1 },
+          completed_otp_orders: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] } },
+        } },
       ]).option({ maxTimeMS: 15000 }),
       Order.aggregate([
-        { $match: { status: "active", ...dates } },
-        { $group: { _id: "$user_id", active_value: { $sum: "$cost" }, active_orders: { $sum: 1 } } },
+        { $match: dates },
+        { $group: {
+          _id: "$user_id",
+          total_orders: { $sum: 1 },
+          active_orders: { $sum: { $cond: [{ $eq: ["$status", "active"] }, 1, 0] } },
+          active_value: { $sum: { $cond: [{ $eq: ["$status", "active"] }, "$cost", 0] } },
+        } },
       ]).option({ maxTimeMS: 15000 }),
     ]);
   }
@@ -49,26 +61,43 @@ async function buildSnapshot(period) {
       user_id: String(row.user_id ?? row._id ?? ""),
       successful_spent: money(row.successful_spent),
       successful_orders: Number(row.successful_orders) || 0,
+      total_orders: 0,
+      otp_orders: Number(row.successful_orders) || 0,
+      completed_otp_orders: Number(row.completed_otp_orders) || 0,
       active_value: 0,
       active_orders: 0,
     });
   }
-  for (const row of activeGrouped) {
+  for (const row of orderGrouped) {
     const userId = String(row.user_id ?? row._id ?? "");
     const existing = rowsByUser.get(userId) || {
-      user_id: userId, successful_spent: 0, successful_orders: 0,
+      user_id: userId, successful_spent: 0, successful_orders: 0, otp_orders: 0,
+      total_orders: 0, completed_otp_orders: 0,
       active_value: 0, active_orders: 0,
     };
+    existing.total_orders = Number(row.total_orders) || 0;
     existing.active_value = money(row.active_value);
     existing.active_orders = Number(row.active_orders) || 0;
     rowsByUser.set(userId, existing);
   }
-  const rows = [...rowsByUser.values()]
+  const rows = [...rowsByUser.values()].map(row => ({
+    ...row,
+    otp_ratio: row.total_orders ? row.otp_orders / row.total_orders : 0,
+    otp_success_rate: row.otp_orders ? row.completed_otp_orders / row.otp_orders : 0,
+  }))
     .sort((a, b) => b.successful_spent - a.successful_spent || a.user_id.localeCompare(b.user_id));
+  const totalOrders = rows.reduce((sum, row) => sum + row.total_orders, 0);
+  const otpOrders = rows.reduce((sum, row) => sum + row.otp_orders, 0);
+  const completedOtpOrders = rows.reduce((sum, row) => sum + row.completed_otp_orders, 0);
   return { generated_at: new Date().toISOString(), rows, summary: {
     users: rows.filter(row => row.successful_orders > 0).length,
     successful_spent: money(rows.reduce((sum, row) => sum + row.successful_spent, 0)),
     successful_orders: rows.reduce((sum, row) => sum + row.successful_orders, 0),
+    total_orders: totalOrders,
+    otp_orders: otpOrders,
+    completed_otp_orders: completedOtpOrders,
+    otp_ratio: totalOrders ? otpOrders / totalOrders : 0,
+    otp_success_rate: otpOrders ? completedOtpOrders / otpOrders : 0,
     active_users: rows.filter(row => row.active_orders > 0).length,
     active_orders: rows.reduce((sum, row) => sum + row.active_orders, 0),
     active_value: money(rows.reduce((sum, row) => sum + row.active_value, 0)),
